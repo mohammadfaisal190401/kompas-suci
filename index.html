@@ -99,14 +99,43 @@ function formatDateFull(d) {
 /* ============================================================
    SCORE (dengan bonus)
    ============================================================ */
-function computeScore(sifat, nilai, checked, bonus = 0) {
+const round4 = n => Math.round((Number(n) || 0) * 10000) / 10000;
+// Format angka: maks. 2 digit desimal (4 untuk nilai bobot), tanpa nol berlebih
+function fmtNum(n, dec = 2) {
+  const v = Number(n);
+  if (!isFinite(v)) return String(n);
+  const f = Math.pow(10, dec);
+  return String(Math.round(v * f) / f);
+}
+// Centang efektif: jika belum ada pilihan eksplisit, ikut pengaturan default amal
+function effChecked(a, r) { return typeof r?.checked === 'boolean' ? r.checked : !!a.defaultChecked; }
+// Berhasil = sesuai tujuan amal (default tak tercentang: makruh/haram dianggap berhasil bila tidak dicentang)
+function isSuccess(a, r) {
+  const c = effChecked(a, r);
+  return (!a.defaultChecked && (a.sifat === 'haram' || a.sifat === 'makruh')) ? !c : c;
+}
+const SATUAN_PERIODE = { harian: 'hari', mingguan: 'minggu', bulanan: 'bulan', tahunan: 'tahun' };
+// Konsistensi: jumlah periode berturut-turut tanpa bolong; satu bolong -> kembali 0
+function computeConsistency(a, records, now) {
+  const keys = getAllPeriodKeys(a, now);
+  let n = 0;
+  for (let i = keys.length - 1; i >= 0; i--) {
+    if (isSuccess(a, records[a.id]?.[keys[i]])) n++;
+    else if (i === keys.length - 1 && getDeadlineDate(a, keys[i]) >= now) continue;
+    else break;
+  }
+  return n;
+}
+function computeScore(sifat, nilai, checked, bonus = 0, dc = false) {
   let base;
-  if (sifat === 'wajib')  base = checked ? nilai : -nilai;
+  if (dc && (sifat === 'makruh' || sifat === 'haram')) {
+    base = checked ? nilai : (sifat === 'haram' ? -nilai : 0); // centang = berhasil ditinggalkan
+  } else if (sifat === 'wajib')  base = checked ? nilai : -nilai;
   else if (sifat === 'sunah')  base = checked ? nilai : 0;
   else if (sifat === 'makruh') base = checked ? 0 : nilai;
   else if (sifat === 'haram')  base = checked ? -nilai : nilai;
   else base = 0;
-  return base + (checked ? (Number(bonus) || 0) : 0);
+  return round4(base + (checked ? (Number(bonus) || 0) : 0));
 }
 
 /* ============================================================
@@ -180,10 +209,10 @@ function computeEntries(amalList, records, now = new Date()) {
     const keys = getAllPeriodKeys(amal, now);
     keys.forEach(pk => {
       const record = records[amal.id]?.[pk];
-      const checked = !!record?.checked;
+      const checked = effChecked(amal, record);
       const bonus = record?.bonus || 0;
       const deadline = getDeadlineDate(amal, pk);
-      const nilai = computeScore(amal.sifat, amal.nilai, checked, bonus);
+      const nilai = computeScore(amal.sifat, amal.nilai, checked, bonus, amal.defaultChecked);
       entries.push({
         amalId: amal.id,
         periodeKey: pk,
@@ -205,7 +234,7 @@ function groupDeltasByDate(entries, limitKey) {
   const map = {};
   entries.forEach(e => {
     if (limitKey && e.tanggalApply > limitKey) return;
-    map[e.tanggalApply] = (map[e.tanggalApply] || 0) + e.nilai;
+    map[e.tanggalApply] = round4((map[e.tanggalApply] || 0) + e.nilai);
   });
   return map;
 }
@@ -268,9 +297,9 @@ function ArahChart({ data, height = 180 }) {
             strokeLinejoin="round" strokeLinecap="round" />
       <circle cx={last.x} cy={last.y} r="4" fill={lineColor} />
       <circle cx={last.x} cy={last.y} r="7" fill={lineColor} opacity="0.2" />
-      <text x={pad.l - 4} y={pad.t + 8} textAnchor="end" fontSize="9" fill="var(--muted)">{maxY}</text>
+      <text x={pad.l - 4} y={pad.t + 8} textAnchor="end" fontSize="9" fill="var(--muted)">{fmtNum(maxY)}</text>
       {minY < 0 && (
-        <text x={pad.l - 4} y={pad.t + innerH} textAnchor="end" fontSize="9" fill="var(--muted)">{minY}</text>
+        <text x={pad.l - 4} y={pad.t + innerH} textAnchor="end" fontSize="9" fill="var(--muted)">{fmtNum(minY)}</text>
       )}
       {showAllLabels ? (
         points.map((p, i) => (
@@ -416,25 +445,27 @@ function getNotes(rec) {
 }
 const sifatColor = s => s === 'haram' ? 'var(--haram)' : s === 'makruh' ? 'var(--makruh)' : 'var(--sunah)';
 
-/* tanggal -> daftar { amal, periodeKey, record, missed } */
+const itemColor = a => a.defaultChecked ? 'var(--sunah)' : sifatColor(a.sifat);
+/* tanggal -> daftar { amal, periodeKey, record, checked, missed } */
 function buildDayMap(amalList, records, simDate) {
   const map = {};
   const todayKey = toKey(simDate);
   amalList.forEach(a => {
     const recs = records[a.id] || {};
-    Object.keys(recs).forEach(pk => {
+    const keys = new Set(Object.keys(recs));
+    if (a.periode === 'harian') getAllPeriodKeys(a, simDate).forEach(pk => keys.add(pk));
+    keys.forEach(pk => {
       const r = recs[pk];
-      const k = a.periode === 'harian' ? pk : (r.checked ? (r.tanggalCheck || r.tanggalUpdate) : r.tanggalUpdate);
-      if (!k || !(r.checked || getNotes(r).length)) return;
-      (map[k] = map[k] || []).push({ amal: a, periodeKey: pk, record: r });
+      if (!r && a.periode !== 'harian') return;
+      if (a.periode === 'harian' && pk > todayKey) return;
+      const checked = effChecked(a, r);
+      const k = a.periode === 'harian' ? pk : (checked ? (r.tanggalCheck || r.tanggalUpdate) : r.tanggalUpdate);
+      if (!k) return;
+      const strict = a.defaultChecked || a.sifat === 'wajib' || a.sifat === 'sunah';
+      const missed = a.periode === 'harian' && pk < todayKey && !checked && strict;
+      if (!(checked || missed || getNotes(r).length)) return;
+      (map[k] = map[k] || []).push({ amal: a, periodeKey: pk, record: r, checked, missed });
     });
-    if (a.periode === 'harian') {
-      getAllPeriodKeys(a, simDate).forEach(pk => {
-        if (pk >= todayKey || recs[pk]?.checked) return;
-        const ex = (map[pk] = map[pk] || []).find(i => i.amal.id === a.id);
-        if (ex) ex.missed = true; else map[pk].push({ amal: a, periodeKey: pk, missed: true });
-      });
-    }
   });
   return map;
 }
@@ -574,8 +605,9 @@ function AmalDayPanel({ items, onManage, emptyText }) {
         const isOpen = open[key] ?? items.length === 1;
         const rec = it.record;
         const notes = getNotes(rec);
-        const status = rec?.checked ? 'Dikerjakan' : it.missed ? 'Bolong' : 'Catatan';
-        const sc = rec?.checked ? sifatColor(it.amal.sifat) : it.missed ? 'var(--neg)' : 'var(--muted)';
+        const dcA = !!it.amal.defaultChecked;
+        const status = it.checked ? (dcA ? 'Berhasil ditinggalkan' : 'Dikerjakan') : it.missed ? (dcA ? 'Gagal' : 'Bolong') : 'Catatan';
+        const sc = it.checked ? itemColor(it.amal) : it.missed ? 'var(--neg)' : 'var(--muted)';
         return (
           <div key={key} className="rounded-xl overflow-hidden" style={{ background: 'var(--soft)' }}>
             <button onClick={() => setOpen(o => ({ ...o, [key]: !isOpen }))}
@@ -589,8 +621,8 @@ function AmalDayPanel({ items, onManage, emptyText }) {
             {isOpen && (
               <div className="px-3 pb-3">
                 <div className="text-[11px] mb-2" style={{ color: 'var(--muted)' }}>
-                  {SIFAT_INFO[it.amal.sifat].label + ' · ' + it.amal.nilai + ' poin · ' + it.amal.periode}
-                  {rec?.checked && Number(rec.bonus) ? ' · bonus +' + rec.bonus : ''}
+                  {SIFAT_INFO[it.amal.sifat].label + ' · ' + fmtNum(it.amal.nilai, 4) + ' poin · ' + it.amal.periode}
+                  {it.checked && Number(rec?.bonus) ? ' · bonus ' + (rec.bonus > 0 ? '+' : '') + fmtNum(rec.bonus) : ''}
                 </div>
                 {notes.length === 0
                   ? <div className="text-xs" style={{ color: 'var(--muted)' }}>Belum ada catatan progres.</div>
@@ -606,7 +638,7 @@ function AmalDayPanel({ items, onManage, emptyText }) {
                   <button onClick={() => onManage(it.amal, it.periodeKey)}
                           className="mt-2 px-3 py-1.5 rounded-full text-xs font-semibold active:scale-95"
                           style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
-                    {rec?.checked ? 'Kelola progres & catatan' : 'Centang / tulis catatan'}
+                    {it.checked ? 'Kelola progres & catatan' : 'Centang / tulis catatan'}
                   </button>
                 )}
               </div>
@@ -623,35 +655,65 @@ function AmalDayPanel({ items, onManage, emptyText }) {
    ============================================================ */
 function AmalCalendar({ amalList, records, simDate, onManage }) {
   const [selected, setSelected] = useState(startOfDay(simDate));
+  const [rencana, setRencana] = useState([]);
+  useEffect(() => { try { setRencana(bacaCatatanLokal()); } catch (e) {} }, []);
   const dayMap = useMemo(() => buildDayMap(amalList, records, simDate), [amalList, records, simDate]);
+  const rencanaByDate = useMemo(() => {
+    const m = {};
+    rencana.forEach(n => { if (n && n.tanggal) (m[n.tanggal] = m[n.tanggal] || []).push(n); });
+    return m;
+  }, [rencana]);
   const single = amalList.length === 1;
   const cellInfo = (d) => {
-    const items = dayMap[toKey(d)] || [];
+    const k = toKey(d);
+    const items = dayMap[k] || [];
+    const done = items.find(it => it.checked);
+    const fill = single && done ? itemColor(done.amal) : null;
     const dots = [];
-    items.forEach(it => {
-      if (it.record?.checked) dots.push({ c: sifatColor(it.amal.sifat) });
+    if (!fill) items.forEach(it => {
+      if (it.checked) dots.push({ c: itemColor(it.amal) });
       else if (it.missed) dots.push({ c: 'var(--neg)', hollow: true });
     });
-    const done = items.find(it => it.record?.checked);
-    return {
-      color: d.getDay() === 0 ? 'var(--weekend)' : 'var(--text)',
-      dots: single ? (done ? [] : dots) : dots,
-      fill: single && done ? sifatColor(done.amal.sifat) : null,
-    };
+    if (items.some(it => getNotes(it.record).length > 0)) dots.push({ c: 'var(--amal)' });
+    if ((rencanaByDate[k] || []).length > 0) dots.push({ c: 'var(--note)' });
+    return { color: d.getDay() === 0 ? 'var(--weekend)' : 'var(--text)', dots, fill };
   };
-  const sel = dayMap[toKey(selected)] || [];
+  const selKey = toKey(selected);
+  const sel = dayMap[selKey] || [];
+  const selRencana = rencanaByDate[selKey] || [];
   return (
     <div>
       <CalendarGrid today={startOfDay(simDate)} selected={selected} onSelect={setSelected} cellInfo={cellInfo} compact />
       <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 mt-2 mb-3 text-[10px]" style={{ color: 'var(--muted)' }}>
-        <span className="flex items-center gap-1"><Dot color="var(--sunah)" />Dikerjakan (wajib/sunah)</span>
+        <span className="flex items-center gap-1"><Dot color="var(--sunah)" />Dikerjakan</span>
         <span className="flex items-center gap-1"><Dot color="var(--makruh)" />Makruh</span>
         <span className="flex items-center gap-1"><Dot color="var(--haram)" />Haram</span>
-        <span className="flex items-center gap-1"><Dot color="var(--neg)" hollow />Bolong (harian)</span>
+        <span className="flex items-center gap-1"><Dot color="var(--neg)" hollow />Bolong</span>
+        <span className="flex items-center gap-1"><Dot color="var(--amal)" />Catatan progres</span>
+        <span className="flex items-center gap-1"><Dot color="var(--note)" />Rencana</span>
       </div>
       <div className="text-xs font-bold px-1 mb-2">{formatDateFull(selected)}</div>
-      <AmalDayPanel key={toKey(selected)} items={sel} onManage={onManage}
-                    emptyText="Tidak ada data progres atau catatan pada tanggal ini." />
+      <AmalDayPanel key={selKey} items={sel} onManage={onManage}
+                    emptyText="Tidak ada data progres atau catatan amal pada tanggal ini." />
+      {selRencana.length > 0 && (
+        <div className="mt-3">
+          <div className="text-xs font-bold px-1 mb-2">Rencana</div>
+          <div className="space-y-2">
+            {selRencana.map(n => (
+              <div key={n.id} className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold break-words">{n.judul}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
+                        style={n.status === 'selesai' ? { background: '#059669', color: '#fff' } : { background: 'var(--card)', color: 'var(--accent)', border: '1px solid var(--accent)' }}>
+                    {n.status === 'selesai' ? 'Selesai' : 'Rencana'}
+                  </span>
+                </div>
+                {n.catatan && <div className="text-xs mt-1 whitespace-pre-wrap break-words" style={{ color: 'var(--muted)' }}>{n.catatan}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -947,6 +1009,8 @@ function AmalForm({ initial, onSave, onCancel }) {
   const [deadlineDay, setDeadlineDay] = useState(initial?.deadlineDay ?? 6);
   const [deadlineDate, setDeadlineDate] = useState(initial?.deadlineDate ?? 28);
   const [deadlineMonth, setDeadlineMonth] = useState(initial?.deadlineMonth ?? 12);
+  const [defaultChecked, setDefaultChecked] = useState(!!initial?.defaultChecked);
+  const [dcTouched, setDcTouched] = useState(!!initial);
 
   const submit = () => {
     if (!nama.trim()) { alert('Nama amal wajib diisi'); return; }
@@ -960,6 +1024,7 @@ function AmalForm({ initial, onSave, onCancel }) {
       deadlineDay: Number(deadlineDay),
       deadlineDate: Number(deadlineDate),
       deadlineMonth: Number(deadlineMonth),
+      defaultChecked,
     });
   };
 
@@ -990,7 +1055,7 @@ function AmalForm({ initial, onSave, onCancel }) {
         <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Sifat</label>
         <div className="grid grid-cols-2 gap-2 mb-1">
           {Object.keys(SIFAT_INFO).map(k => (
-            <button key={k} onClick={() => setSifat(k)}
+            <button key={k} onClick={() => { setSifat(k); if (!dcTouched) setDefaultChecked(k === 'haram' || k === 'makruh'); }}
                     className="py-2.5 rounded-xl text-sm font-semibold transition active:scale-95 flex items-center justify-center gap-1.5"
                     style={{
                       background: sifat === k ? SIFAT_INFO[k].color : 'var(--soft)',
@@ -1004,6 +1069,18 @@ function AmalForm({ initial, onSave, onCancel }) {
         <div className="text-[10px] mb-3 text-center" style={{ color: 'var(--muted)' }}>
           {SIFAT_INFO[sifat].desc}
         </div>
+
+        <label className="flex items-start gap-3 p-3 rounded-xl mb-3 cursor-pointer" style={{ background: 'var(--soft)' }}>
+          <input type="checkbox" checked={defaultChecked}
+                 onChange={e => { setDefaultChecked(e.target.checked); setDcTouched(true); }}
+                 className="mt-0.5" style={{ width: 18, height: 18 }} />
+          <span>
+            <span className="block text-sm font-semibold">Tercentang secara default</span>
+            <span className="block text-[10px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
+              Cocok untuk amal "tidak melakukan sesuatu" (makruh/haram): dianggap berhasil sejak awal periode dan baru gagal jika centang dihapus. Mengubahnya pada amal lama mengubah arti centang di data lama.
+            </span>
+          </span>
+        </label>
 
         <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Nilai (bobot poin per periode)</label>
         <input
@@ -1096,8 +1173,10 @@ function AmalForm({ initial, onSave, onCancel }) {
    KOMPONEN: POPUP AMAL (konfirmasi / bonus / edit done)
    ============================================================ */
 function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, onClose }) {
-  const isDone = !!record?.checked;
+  const isDone = effChecked(amal, record);
+  const dc = !!amal.defaultChecked;
   const [step, setStep] = useState(isDone ? 'edit' : 'konfirmasi');
+  useEffect(() => { setStep(isDone ? 'edit' : 'konfirmasi'); }, [isDone]);
   const legacyNotes = record?.catatan?.trim()
     ? [{ id: 'legacy-' + amal.id + '-' + periodeKey, title: 'Catatan lama', content: record.catatan }]
     : [];
@@ -1128,7 +1207,10 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
     } else {
       nextNotes = [...notes, { id: 'note-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7), title, content }];
     }
-    onSaveNotes(nextNotes);
+    if (onSaveNotes(nextNotes, 'Catatan berhasil disimpan.')) {
+      setConfirmOpen(false);
+      if (asNew || !selectedNoteId) updateDraft(null);
+    }
   };
   const getNotesWithDraft = () => {
     if (!selectedNoteId && !catatan.trim() && !judul.trim()) return notes;
@@ -1155,8 +1237,12 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
     if (!selectedNoteId) return;
     if (!window.confirm('Hapus catatan ini?')) return;
     const nextNotes = notes.filter(n => n.id !== selectedNoteId);
-    onSaveNotes(nextNotes);
-    updateDraft(null);
+    if (onSaveNotes(nextNotes, 'Catatan berhasil dihapus.')) updateDraft(null);
+  };
+
+  const submitProgress = () => {
+    const ok = onSave({ checked: true, catatan: catatan.trim(), catatanItems: getNotesWithDraft(), bonus: Number(bonus) || 0 });
+    if (ok) updateDraft(null);
   };
 
   const frame = (children) => (
@@ -1178,7 +1264,7 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
             <div>
               <div className="text-base font-bold leading-tight">{amal.nama}</div>
               <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                {info.label} · {amal.nilai} poin · {amal.periode}
+                {info.label} · {fmtNum(amal.nilai, 4)} poin · {amal.periode}
               </div>
             </div>
           </div>
@@ -1289,7 +1375,7 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
     return frame(
       <>
         <div className="text-[11px] font-semibold uppercase mb-2 tracking-wide"
-             style={{ color: 'var(--accent)' }}>Sudah dikerjakan · edit</div>
+             style={{ color: 'var(--accent)' }}>{dc ? 'Berhasil ditinggalkan · edit' : 'Sudah dikerjakan · edit'}</div>
         {notesEditor}
         <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
           Bonus Pahala (opsional)
@@ -1303,9 +1389,9 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
         <div className="flex gap-2">
           <button onClick={onUncheck} className="flex-1 py-3 rounded-xl text-sm font-semibold"
                   style={{ background: 'var(--soft)', color: 'var(--neg)', border: '1px solid var(--neg)' }}>
-            Batalkan (kembalikan)
+            {dc ? 'Tandai gagal' : 'Batalkan (kembalikan)'}
           </button>
-          <button onClick={() => onSave({ checked: true, catatan: catatan.trim(), catatanItems: getNotesWithDraft(), bonus: Number(bonus) || 0 })}
+          <button onClick={submitProgress}
                   className="flex-1 py-3 rounded-xl text-sm font-bold"
                   style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Simpan progres</button>
         </div>
@@ -1318,7 +1404,7 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
       <>
         {notesEditor}
         <div className="text-sm font-semibold text-center py-2">
-          Apakah kamu sudah mengerjakan amal ini?
+          {dc ? 'Apakah kamu berhasil meninggalkan amal ini?' : 'Apakah kamu sudah mengerjakan amal ini?'}
         </div>
         <div className="flex gap-2 mt-1">
           <button onClick={() => setStep('belum')}
@@ -1361,7 +1447,7 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
       <div className="flex gap-2">
         <button onClick={() => setStep('konfirmasi')} className="flex-1 py-3 rounded-xl text-sm font-semibold"
                 style={{ background: 'var(--soft)', color: 'var(--text)' }}>Kembali</button>
-        <button onClick={() => onSave({ checked: true, catatan: catatan.trim(), catatanItems: getNotesWithDraft(), bonus: Number(bonus) || 0 })}
+        <button onClick={submitProgress}
                 className="flex-1 py-3 rounded-xl text-sm font-bold"
                 style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Submit</button>
       </div>
@@ -1404,7 +1490,7 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
         const k = toKey(d);
         const delta = deltasByDate[k] || 0;
         cum += delta;
-        pts.push({ date: k, cumScore: cum, delta });
+        pts.push({ date: k, cumScore: round4(cum), delta });
       }
       return {
         points: pts,
@@ -1429,7 +1515,7 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
         const k = toKey(d);
         const delta = deltasByDate[k] || 0;
         cum += delta;
-        pts.push({ date: k, cumScore: cum, delta });
+        pts.push({ date: k, cumScore: round4(cum), delta });
       }
       return {
         points: pts,
@@ -1454,7 +1540,7 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
       pts.push({
         date: y + '-' + String(m+1).padStart(2, '0') + '-01',
         label: BULAN_PENDEK[m],
-        cumScore: cum,
+        cumScore: round4(cum),
         delta: monthDelta,
       });
     }
@@ -1466,7 +1552,7 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
   }, [periodType, offset, simDate, records, amalList]);
 
   const stats = useMemo(() => {
-    const netInPeriod = points.reduce((s, p) => s + (p.delta || 0), 0);
+    const netInPeriod = round4(points.reduce((s, p) => s + (p.delta || 0), 0));
     const lastCum = points[points.length - 1]?.cumScore || 0;
     const posCount = points.filter(p => (p.delta || 0) > 0).length;
     const negCount = points.filter(p => (p.delta || 0) < 0).length;
@@ -1492,7 +1578,7 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
           <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
             {mode === 'all'
               ? 'Kumulatif semua amal'
-              : (amalObj ? SIFAT_INFO[amalObj.sifat].label + ' · ' + amalObj.nilai + ' poin · ' + amalObj.periode : '')}
+              : (amalObj ? SIFAT_INFO[amalObj.sifat].label + ' · ' + fmtNum(amalObj.nilai, 4) + ' poin · ' + amalObj.periode : '')}
           </div>
         </div>
       </div>
@@ -1538,12 +1624,12 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
               <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Perubahan Periode</div>
               <div className="text-lg font-bold"
                    style={{ color: stats.netInPeriod > 0 ? 'var(--pos)' : stats.netInPeriod < 0 ? 'var(--neg)' : 'var(--muted)' }}>
-                {(stats.netInPeriod >= 0 ? '+' : '') + stats.netInPeriod}
+                {(stats.netInPeriod >= 0 ? '+' : '') + fmtNum(stats.netInPeriod)}
               </div>
             </div>
             <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
               <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Kumulatif Akhir</div>
-              <div className="text-lg font-bold">{(stats.lastCum >= 0 ? '+' : '') + stats.lastCum}</div>
+              <div className="text-lg font-bold">{(stats.lastCum >= 0 ? '+' : '') + fmtNum(stats.lastCum)}</div>
             </div>
             <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
               <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Positif</div>
@@ -1568,15 +1654,16 @@ function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData,
   const a = item.amal;
   const info = SIFAT_INFO[a.sifat];
   const isForbidden = a.sifat === 'makruh' || a.sifat === 'haram';
+  const dc = !!a.defaultChecked;
   const checkLabel = isDone
     ? 'Edit progres amal'
-    : (isForbidden ? 'Saya melanggar' : 'Saya mengerjakan');
+    : dc ? 'Tandai berhasil ditinggalkan' : (isForbidden ? 'Saya melanggar' : 'Saya mengerjakan');
   const record = item.record || {};
   const hasCatatan = !!(
     (record.catatan && record.catatan.trim()) ||
     (Array.isArray(record.catatanItems) && record.catatanItems.length > 0)
   );
-  const currentDelta = computeScore(a.sifat, a.nilai, isDone, isDone ? (record.bonus || 0) : 0);
+  const currentDelta = computeScore(a.sifat, a.nilai, isDone, isDone ? (record.bonus || 0) : 0, dc);
 
   return (
     <div className="rounded-2xl overflow-hidden mb-2"
@@ -1608,15 +1695,19 @@ function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData,
             )}
           </div>
           <div className="text-[10px] mt-0.5 flex items-center gap-2" style={{ color: 'var(--muted)' }}>
-            <span>{isDone ? 'Sudah selesai' : checkLabel}</span>
+            <span>{isDone ? (dc ? 'Berhasil ditinggalkan' : 'Sudah selesai') : (dc ? 'Gagal ditinggalkan' : checkLabel)}</span>
             <span>·</span>
-            <span>{a.nilai} poin</span>
+            <span>{fmtNum(a.nilai, 4)} poin</span>
+          </div>
+          <div className="text-[10px] mt-0.5 font-semibold"
+               style={{ color: (item.consistency || 0) > 0 ? 'var(--pos)' : 'var(--muted)' }}>
+            {'Konsistensi: ' + (item.consistency || 0) + ' ' + (SATUAN_PERIODE[a.periode] || 'periode')}
           </div>
         </button>
 
         <div className="text-sm font-bold shrink-0 mr-1"
              style={{ color: currentDelta >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
-          {(currentDelta > 0 ? '+' : '') + currentDelta}
+          {(currentDelta > 0 ? '+' : '') + fmtNum(currentDelta)}
         </div>
         <div className="w-5 flex items-center justify-center shrink-0 transition-transform"
              style={{ transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)', color: 'var(--muted)', fontSize: 10 }}>
@@ -1644,7 +1735,7 @@ function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData,
 /* ============================================================
    KOMPONEN: ACCORDION DONE (amal yang sudah dikerjakan)
    ============================================================ */
-function DoneAccordion({ title, items, expandedAmals, onToggleExpand, chartDataByAmal, onEdit, onOpenFull }) {
+function DoneAccordion({ title, tone, items, expandedAmals, onToggleExpand, chartDataByAmal, onEdit, onOpenFull }) {
   const [open, setOpen] = useState(true);
   if (items.length === 0) return null;
 
@@ -1655,11 +1746,11 @@ function DoneAccordion({ title, items, expandedAmals, onToggleExpand, chartDataB
         onClick={() => setOpen(o => !o)}
         className="w-full flex items-center justify-between px-3 py-2.5 active:opacity-70 transition">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--pos)' }}>
-            ✓ {title}
+          <span className="text-xs font-bold uppercase tracking-wide" style={{ color: tone === 'fail' ? 'var(--neg)' : 'var(--pos)' }}>
+            {tone === 'fail' ? '✗' : '✓'} {title}
           </span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold"
-                style={{ background: 'var(--pos)', color: '#fff' }}>{items.length}</span>
+                style={{ background: tone === 'fail' ? 'var(--neg)' : 'var(--pos)', color: '#fff' }}>{items.length}</span>
         </div>
         <span className="text-[10px]" style={{ color: 'var(--muted)' }}>{open ? '▲' : '▼'}</span>
       </button>
@@ -1670,7 +1761,7 @@ function DoneAccordion({ title, items, expandedAmals, onToggleExpand, chartDataB
             <AmalAccordion
               key={item.amal.id}
               item={item}
-              isDone={true}
+              isDone={!!item.checked}
               expanded={!!expandedAmals[item.amal.id]}
               onToggleExpand={onToggleExpand}
               onClickAmal={() => onEdit(item.amal, item.periodeKey)}
@@ -1697,7 +1788,7 @@ function KartuKumulatif({ summary, chartData, onOpenFull }) {
                style={{ color: 'var(--muted)' }}>Skor Kumulatif</div>
           <div className="text-4xl font-bold leading-none mt-1"
                style={{ color: summary.cumScore >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
-            {(summary.cumScore >= 0 ? '+' : '') + summary.cumScore}
+            {(summary.cumScore >= 0 ? '+' : '') + fmtNum(summary.cumScore)}
           </div>
         </div>
         <div className="text-right">
@@ -1708,7 +1799,7 @@ function KartuKumulatif({ summary, chartData, onOpenFull }) {
                  color: summary.deltaToday > 0 ? 'var(--pos)'
                         : summary.deltaToday < 0 ? 'var(--neg)' : 'var(--muted)',
                }}>
-            {(summary.deltaToday >= 0 ? '+' : '') + summary.deltaToday}
+            {(summary.deltaToday >= 0 ? '+' : '') + fmtNum(summary.deltaToday)}
           </div>
         </div>
       </div>
@@ -1900,11 +1991,14 @@ function TabBeranda({
   checklist, amal, records, summary, cumulativeChartData, chartDataByAmal,
   expandedAmals, onToggleExpand, onClickAmal, onEditDone, onOpenFull,
 }) {
-  const pending = checklist.filter(i => !i.checked);
-  const doneHarian = checklist.filter(i => i.checked && i.amal.periode === 'harian');
-  const doneMingguan = checklist.filter(i => i.checked && i.amal.periode === 'mingguan');
-  const doneBulanan = checklist.filter(i => i.checked && i.amal.periode === 'bulanan');
-  const doneTahunan = checklist.filter(i => i.checked && i.amal.periode === 'tahunan');
+  const nonDc = checklist.filter(i => !i.amal.defaultChecked);
+  const pending = nonDc.filter(i => !i.checked);
+  const doneHarian = nonDc.filter(i => i.checked && i.amal.periode === 'harian');
+  const doneMingguan = nonDc.filter(i => i.checked && i.amal.periode === 'mingguan');
+  const doneBulanan = nonDc.filter(i => i.checked && i.amal.periode === 'bulanan');
+  const doneTahunan = nonDc.filter(i => i.checked && i.amal.periode === 'tahunan');
+  const dcOk = checklist.filter(i => i.amal.defaultChecked && i.checked);
+  const dcFail = checklist.filter(i => i.amal.defaultChecked && !i.checked);
   const hasAnyDone = doneHarian.length + doneMingguan.length + doneBulanan.length + doneTahunan.length > 0;
 
   return (
@@ -1924,7 +2018,7 @@ function TabBeranda({
           <div className="font-semibold mb-1" style={{ color: 'var(--text)' }}>Belum ada amal</div>
           <div>Buka sidebar → "Tambah Amal" untuk mendaftarkan amal pertama Anda.</div>
         </div>
-      ) : pending.length === 0 ? (
+      ) : nonDc.length === 0 ? null : pending.length === 0 ? (
         <div className="rounded-2xl p-4 text-center text-sm mb-4"
              style={{ background: 'var(--soft)', color: 'var(--pos)' }}>
           ✓ Semua amal periode ini sudah dikerjakan. Kerja bagus!
@@ -1965,6 +2059,17 @@ function TabBeranda({
           <DoneAccordion title="Mingguan" items={doneMingguan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
           <DoneAccordion title="Bulanan" items={doneBulanan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
           <DoneAccordion title="Tahunan" items={doneTahunan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+        </div>
+      )}
+
+      {dcOk.length + dcFail.length > 0 && (
+        <div>
+          <hr style={{ border: 'none', borderTop: '2px solid var(--line)', margin: '24px 0 16px' }} />
+          <div className="text-[11px] font-bold uppercase mb-2 px-1 tracking-wide" style={{ color: 'var(--muted)' }}>
+            Amal Tercentang Default
+          </div>
+          <DoneAccordion title="Berhasil Ditinggalkan" items={dcOk} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Gagal Ditinggalkan" tone="fail" items={dcFail} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
         </div>
       )}
 
@@ -2014,7 +2119,7 @@ function TabKelola({ amal, onAdd, onEdit, onDelete }) {
                       <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase"
                             style={{ background: info.color + '22', color: info.color }}>{info.label}</span>
                       <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
-                        {a.periode + ' · ' + a.nilai + ' poin'}
+                        {a.periode + ' · ' + fmtNum(a.nilai, 4) + ' poin'}
                       </span>
                     </div>
                   </div>
@@ -2119,7 +2224,8 @@ function App() {
         periodeKey: pk,
         deadline,
         record,
-        checked: !!record?.checked,
+        checked: effChecked(a, record),
+        consistency: computeConsistency(a, records, simDate),
       });
     });
     return items;
@@ -2130,7 +2236,7 @@ function App() {
     const deltasByDate = groupDeltasByDate(entries, toKey(simDate));
     const simKey = toKey(simDate);
     const deltaToday = deltasByDate[simKey] || 0;
-    const cumScore = Object.values(deltasByDate).reduce((s, v) => s + v, 0);
+    const cumScore = round4(Object.values(deltasByDate).reduce((s, v) => s + v, 0));
 
     let streak = 0;
     for (let i = 0; i < 400; i++) {
@@ -2167,7 +2273,7 @@ function App() {
       for (let d = new Date(start); d <= simDate; d.setDate(d.getDate() + 1)) {
         const k = toKey(d);
         cum += deltasByDate[k] || 0;
-        pts.push({ date: k, cumScore: cum });
+        pts.push({ date: k, cumScore: round4(cum) });
       }
       result[a.id] = pts;
     });
@@ -2189,60 +2295,62 @@ function App() {
     for (let d = new Date(start); d <= simDate; d.setDate(d.getDate() + 1)) {
       const k = toKey(d);
       cum += deltasByDate[k] || 0;
-      pts.push({ date: k, cumScore: cum });
+      pts.push({ date: k, cumScore: round4(cum) });
     }
     return pts;
   }, [amal, records, simDate]);
 
-  const handleSaveRecord = (amalId, periodeKey, data) => {
-    setRecords(prev => {
-      const next = JSON.parse(JSON.stringify(prev));
-      if (!next[amalId]) next[amalId] = {};
-      const existing = next[amalId][periodeKey] || {};
-      next[amalId][periodeKey] = {
-        ...existing,
-        ...data,
-        tanggalCheck: data.checked
-          ? (existing.tanggalCheck || toKey(new Date()))
-          : existing.tanggalCheck,
-        tanggalUpdate: toKey(new Date()),
-      };
-      return next;
-    });
-    setPopupTarget(null);
+  const commitRecords = (next, okMsg, failMsg) => {
+    try {
+      localStorage.setItem(LS_RECORDS, JSON.stringify(next));
+      setRecords(next);
+      alert(okMsg);
+      return true;
+    } catch (err) {
+      alert(failMsg + ': ' + (err && err.message ? err.message : err));
+      return false;
+    }
   };
 
-  const handleSaveNotes = (amalId, periodeKey, catatanItems) => {
-    setRecords(prev => {
-      const next = JSON.parse(JSON.stringify(prev));
-      if (!next[amalId]) next[amalId] = {};
-      const existing = next[amalId][periodeKey] || {};
-      next[amalId][periodeKey] = {
-        ...existing,
-        catatanItems,
-        // Pertahankan field lama agar kompatibel dengan tampilan/versi sebelumnya.
-        catatan: catatanItems[0]?.content || '',
-        tanggalUpdate: toKey(new Date()),
-      };
-      return next;
-    });
-    setPopupTarget(null);
+  const handleSaveRecord = (amalId, periodeKey, data) => {
+    const next = JSON.parse(JSON.stringify(records));
+    if (!next[amalId]) next[amalId] = {};
+    const existing = next[amalId][periodeKey] || {};
+    next[amalId][periodeKey] = {
+      ...existing,
+      ...data,
+      tanggalCheck: data.checked ? (existing.tanggalCheck || toKey(new Date())) : existing.tanggalCheck,
+      tanggalUpdate: toKey(new Date()),
+    };
+    return commitRecords(next, 'Progres dan catatan berhasil disimpan.', 'Gagal menyimpan progres');
+  };
+
+  const handleSaveNotes = (amalId, periodeKey, catatanItems, okMsg) => {
+    const amalObj = amal.find(a => a.id === amalId);
+    const next = JSON.parse(JSON.stringify(records));
+    if (!next[amalId]) next[amalId] = {};
+    const existing = next[amalId][periodeKey] || {};
+    next[amalId][periodeKey] = {
+      ...existing,
+      checked: typeof existing.checked === 'boolean' ? existing.checked : !!amalObj?.defaultChecked,
+      catatanItems,
+      // Pertahankan field lama agar kompatibel dengan tampilan/versi sebelumnya.
+      catatan: catatanItems[0]?.content || '',
+      tanggalUpdate: toKey(new Date()),
+    };
+    return commitRecords(next, okMsg || 'Catatan berhasil disimpan.', 'Gagal menyimpan catatan');
   };
 
   const handleUncheck = (amalId, periodeKey) => {
-    setRecords(prev => {
-      const next = JSON.parse(JSON.stringify(prev));
-      if (next[amalId]?.[periodeKey]) {
-        next[amalId][periodeKey] = {
-          ...next[amalId][periodeKey],
-          checked: false,
-          bonus: 0,
-          tanggalUpdate: toKey(new Date()),
-        };
-      }
-      return next;
-    });
-    setPopupTarget(null);
+    const next = JSON.parse(JSON.stringify(records));
+    if (!next[amalId]) next[amalId] = {};
+    next[amalId][periodeKey] = {
+      ...(next[amalId][periodeKey] || {}),
+      checked: false,
+      bonus: 0,
+      tanggalUpdate: toKey(new Date()),
+    };
+    return commitRecords(next, 'Progres berhasil dibatalkan.', 'Gagal membatalkan progres');
   };
 
   const toggleExpand = (id) => setExpandedAmals(prev => ({ ...prev, [id]: !prev[id] }));
@@ -2341,7 +2449,7 @@ function App() {
           periodeKey={popupTarget.periodeKey}
           record={records[popupTarget.amal.id]?.[popupTarget.periodeKey]}
           onSave={(data) => handleSaveRecord(popupTarget.amal.id, popupTarget.periodeKey, data)}
-          onSaveNotes={(items) => handleSaveNotes(popupTarget.amal.id, popupTarget.periodeKey, items)}
+          onSaveNotes={(items, msg) => handleSaveNotes(popupTarget.amal.id, popupTarget.periodeKey, items, msg)}
           onUncheck={() => handleUncheck(popupTarget.amal.id, popupTarget.periodeKey)}
           onClose={() => setPopupTarget(null)}
         />
