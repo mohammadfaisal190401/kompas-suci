@@ -1,0 +1,2476 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kompas — Pemantau Arah Hidup</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.4/babel.min.js"></script>
+<style>
+  :root {
+    --bg:#f6f7fb; --card:#ffffff; --text:#1c1f2a; --muted:#8a90a2; --line:#e8eaf1;
+    --accent:#4f46e5; --accent-text:#ffffff; --soft:#eef0ff;
+    --wajib:#4f46e5; --sunah:#10b981; --makruh:#f59e0b; --haram:#e11d48;
+    --pos:#10b981; --neg:#e11d48;
+    --weekend:#e11d48; --cuti:#ea580c; --note:#10b981; --amal:#0ea5e9;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg:#0f1117; --card:#181b24; --text:#eef0f6; --muted:#7d8398; --line:#262a36;
+      --accent:#818cf8; --accent-text:#0f1117; --soft:#232647;
+      --wajib:#818cf8; --sunah:#34d399; --makruh:#fbbf24; --haram:#fb7185;
+      --pos:#34d399; --neg:#fb7185;
+      --weekend:#fb7185; --cuti:#fb923c; --note:#34d399; --amal:#38bdf8;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg:#0f1117; --card:#181b24; --text:#eef0f6; --muted:#7d8398; --line:#262a36;
+    --accent:#818cf8; --accent-text:#0f1117; --soft:#232647;
+    --wajib:#818cf8; --sunah:#34d399; --makruh:#fbbf24; --haram:#fb7185;
+    --pos:#34d399; --neg:#fb7185;
+      --weekend:#fb7185; --cuti:#fb923c; --note:#34d399; --amal:#38bdf8;
+    color-scheme: dark;
+  }
+  html, body { margin:0; background:var(--bg); color:var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-tap-highlight-color: transparent; }
+  button { font-family: inherit; }
+  input, textarea, select { font-family: inherit; outline: none; }
+  input:focus, textarea:focus, select:focus { box-shadow: 0 0 0 2px var(--accent); }
+  .btn-check:active { transform: scale(.97); }
+  .cell:active { transform: scale(.92); }
+  .list-item:active { opacity: .55; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useMemo, useEffect, useRef } = React;
+
+/* ============================================================
+   KONSTANTA
+   ============================================================ */
+const LS_AMAL = 'kompas-amal-v1';
+const LS_RECORDS = 'kompas-records-v1';
+const LS_CHECKS_OLD = 'kompas-checks-v1';
+const LS_THEME = 'kompas-theme-v1';
+
+const SIFAT_INFO = {
+  wajib:  { label: 'Wajib',  color: 'var(--wajib)',  icon: '✅', desc: 'Dikerjakan +N · Ditinggal −N' },
+  sunah:  { label: 'Sunah',  color: 'var(--sunah)',  icon: '🌱', desc: 'Dikerjakan +N · Ditinggal 0' },
+  makruh: { label: 'Makruh', color: 'var(--makruh)', icon: '⚠️', desc: 'Dikerjakan 0 · Ditinggal +N' },
+  haram:  { label: 'Haram',  color: 'var(--haram)',  icon: '🚫', desc: 'Dikerjakan −N · Ditinggal +N' },
+};
+
+const BULAN_PENDEK = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+const HARI_PENDEK = ['Min','Sen','Sel','Rab','Kam','Jum','Sab'];
+
+/* ============================================================
+   STORAGE
+   ============================================================ */
+function loadLS(key, def) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; }
+  catch { return def; }
+}
+function saveLS(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+}
+
+/* ============================================================
+   DATE
+   ============================================================ */
+function startOfDay(d) { const n = new Date(d); n.setHours(0,0,0,0); return n; }
+function toKey(d) {
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+function fromKey(k) {
+  const [y,m,d] = k.split('-').map(Number);
+  return new Date(y, m-1, d);
+}
+function formatDateShort(d) { return d.getDate() + ' ' + BULAN_PENDEK[d.getMonth()]; }
+function formatDateFull(d) {
+  return HARI_PENDEK[d.getDay()] + ', ' + d.getDate() + ' ' + BULAN_PENDEK[d.getMonth()] + ' ' + d.getFullYear();
+}
+
+/* ============================================================
+   SCORE (dengan bonus)
+   ============================================================ */
+const round4 = n => Math.round((Number(n) || 0) * 10000) / 10000;
+// Format angka: maks. 2 digit desimal (4 untuk nilai bobot), tanpa nol berlebih
+function fmtNum(n, dec = 2) {
+  const v = Number(n);
+  if (!isFinite(v)) return String(n);
+  const f = Math.pow(10, dec);
+  return String(Math.round(v * f) / f);
+}
+// Centang efektif: jika belum ada pilihan eksplisit, ikut pengaturan default amal
+function effChecked(a, r) { return typeof r?.checked === 'boolean' ? r.checked : !!a.defaultChecked; }
+// Berhasil = sesuai tujuan amal (default tak tercentang: makruh/haram dianggap berhasil bila tidak dicentang)
+function isSuccess(a, r) {
+  const c = effChecked(a, r);
+  return (!a.defaultChecked && (a.sifat === 'haram' || a.sifat === 'makruh')) ? !c : c;
+}
+const SATUAN_PERIODE = { harian: 'hari', mingguan: 'minggu', bulanan: 'bulan', tahunan: 'tahun' };
+// Konsistensi: jumlah periode berturut-turut tanpa bolong; satu bolong -> kembali 0
+function computeConsistency(a, records, now) {
+  const keys = getAllPeriodKeys(a, now);
+  let n = 0;
+  for (let i = keys.length - 1; i >= 0; i--) {
+    if (isSuccess(a, records[a.id]?.[keys[i]])) n++;
+    else if (i === keys.length - 1 && getDeadlineDate(a, keys[i]) >= now) continue;
+    else break;
+  }
+  return n;
+}
+function computeScore(sifat, nilai, checked, bonus = 0, dc = false) {
+  let base;
+  if (dc && (sifat === 'makruh' || sifat === 'haram')) {
+    base = checked ? nilai : (sifat === 'haram' ? -nilai : 0); // centang = berhasil ditinggalkan
+  } else if (sifat === 'wajib')  base = checked ? nilai : -nilai;
+  else if (sifat === 'sunah')  base = checked ? nilai : 0;
+  else if (sifat === 'makruh') base = checked ? 0 : nilai;
+  else if (sifat === 'haram')  base = checked ? -nilai : nilai;
+  else base = 0;
+  return round4(base + (checked ? (Number(bonus) || 0) : 0));
+}
+
+/* ============================================================
+   PERIOD
+   ============================================================ */
+function getCurrentPeriodKey(amal, refDate = new Date()) {
+  const d = startOfDay(refDate);
+  if (amal.periode === 'harian') return toKey(d);
+  if (amal.periode === 'mingguan') {
+    const sun = new Date(d); sun.setDate(sun.getDate() - sun.getDay());
+    return toKey(sun);
+  }
+  if (amal.periode === 'bulanan') return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
+  if (amal.periode === 'tahunan') return String(d.getFullYear());
+  return toKey(d);
+}
+
+function getDeadlineDate(amal, periodKey) {
+  if (amal.periode === 'harian') {
+    const [y,m,d] = periodKey.split('-').map(Number);
+    return new Date(y, m-1, d, 23, 59, 59);
+  }
+  if (amal.periode === 'mingguan') {
+    const [y,m,d] = periodKey.split('-').map(Number);
+    const sun = new Date(y, m-1, d);
+    const dd = amal.deadlineDay ?? 6;
+    const dl = new Date(sun); dl.setDate(dl.getDate() + dd);
+    dl.setHours(23, 55, 0);
+    return dl;
+  }
+  if (amal.periode === 'bulanan') {
+    const [y,m] = periodKey.split('-').map(Number);
+    const last = new Date(y, m, 0).getDate();
+    const dd = Math.min(amal.deadlineDate ?? 28, last);
+    return new Date(y, m-1, dd, 23, 55, 0);
+  }
+  if (amal.periode === 'tahunan') {
+    const y = Number(periodKey);
+    const m = amal.deadlineMonth ?? 12;
+    const d = amal.deadlineDate ?? 31;
+    return new Date(y, m-1, d, 23, 55, 0);
+  }
+  return new Date();
+}
+
+function getAllPeriodKeys(amal, untilDate = new Date()) {
+  const keys = [];
+  const start = startOfDay(new Date(amal.createdAt));
+  const end = startOfDay(untilDate);
+  if (start > end) return keys;
+  if (amal.periode === 'harian') {
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate()+1)) keys.push(toKey(d));
+  } else if (amal.periode === 'mingguan') {
+    const sun = new Date(start); sun.setDate(sun.getDate() - sun.getDay());
+    for (let d = new Date(sun); d <= end; d.setDate(d.getDate()+7)) keys.push(toKey(d));
+  } else if (amal.periode === 'bulanan') {
+    let y = start.getFullYear(), m = start.getMonth();
+    while (new Date(y, m, 1) <= end) {
+      keys.push(y + '-' + String(m+1).padStart(2,'0'));
+      m++; if (m > 11) { m = 0; y++; }
+    }
+  } else if (amal.periode === 'tahunan') {
+    for (let y = start.getFullYear(); y <= end.getFullYear(); y++) keys.push(String(y));
+  }
+  return keys;
+}
+
+function computeEntries(amalList, records, now = new Date()) {
+  const entries = [];
+  amalList.forEach(amal => {
+    const keys = getAllPeriodKeys(amal, now);
+    keys.forEach(pk => {
+      const record = records[amal.id]?.[pk];
+      const checked = effChecked(amal, record);
+      const bonus = record?.bonus || 0;
+      const deadline = getDeadlineDate(amal, pk);
+      const nilai = computeScore(amal.sifat, amal.nilai, checked, bonus, amal.defaultChecked);
+      entries.push({
+        amalId: amal.id,
+        periodeKey: pk,
+        tanggalApply: toKey(startOfDay(deadline)),
+        deadline,
+        checked,
+        bonus,
+        catatan: record?.catatan || '',
+        nilai,
+        sifat: amal.sifat,
+        nama: amal.nama,
+      });
+    });
+  });
+  return entries.sort((a,b) => a.deadline - b.deadline);
+}
+
+function groupDeltasByDate(entries, limitKey) {
+  const map = {};
+  entries.forEach(e => {
+    if (limitKey && e.tanggalApply > limitKey) return;
+    map[e.tanggalApply] = round4((map[e.tanggalApply] || 0) + e.nilai);
+  });
+  return map;
+}
+
+/* ============================================================
+   KOMPONEN: GRAFIK
+   ============================================================ */
+function ArahChart({ data, height = 180 }) {
+  if (!data || data.length < 2) {
+    return (
+      <div className="flex items-center justify-center text-xs text-center px-4"
+           style={{ color: 'var(--muted)', height }}>
+        Belum cukup data untuk grafik.
+      </div>
+    );
+  }
+  if (data.every(d => d.cumScore === 0)) {
+    return (
+      <div className="flex items-center justify-center text-xs text-center px-4"
+           style={{ color: 'var(--muted)', height }}>
+        Belum ada aktivitas pada periode ini.
+      </div>
+    );
+  }
+
+  const w = 500, hh = height, pad = { l: 36, r: 12, t: 12, b: 24 };
+  const innerW = w - pad.l - pad.r;
+  const innerH = hh - pad.t - pad.b;
+  const minY = Math.min(0, ...data.map(d => d.cumScore));
+  const maxY = Math.max(0, ...data.map(d => d.cumScore));
+  const rangeY = (maxY - minY) || 1;
+  const points = data.map((d, i) => {
+    const x = pad.l + (i / (data.length - 1)) * innerW;
+    const y = pad.t + innerH - ((d.cumScore - minY) / rangeY) * innerH;
+    return { x, y, d };
+  });
+  const lineD = points.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+  const areaD = lineD + ' L' + points[points.length-1].x.toFixed(1) + ',' + (pad.t + innerH) + ' L' + points[0].x.toFixed(1) + ',' + (pad.t + innerH) + ' Z';
+  const last = points[points.length-1];
+  const zeroY = pad.t + innerH - ((0 - minY) / rangeY) * innerH;
+  const isPositive = data[data.length-1].cumScore >= data[0].cumScore;
+  const lineColor = isPositive ? 'var(--pos)' : 'var(--neg)';
+  const labelAt = (d) => d.label || formatDateShort(fromKey(d.date));
+  const showAllLabels = data.length <= 12;
+
+  return (
+    <svg viewBox={`0 0 ${w} ${hh}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+      {minY < 0 && maxY > 0 && (
+        <line x1={pad.l} y1={zeroY} x2={w - pad.r} y2={zeroY}
+              stroke="var(--line)" strokeDasharray="3 3" />
+      )}
+      <defs>
+        <linearGradient id="gradArah" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={lineColor} stopOpacity="0.3" />
+          <stop offset="100%" stopColor={lineColor} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={areaD} fill="url(#gradArah)" />
+      <path d={lineD} fill="none" stroke={lineColor} strokeWidth="2.5"
+            strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={last.x} cy={last.y} r="4" fill={lineColor} />
+      <circle cx={last.x} cy={last.y} r="7" fill={lineColor} opacity="0.2" />
+      <text x={pad.l - 4} y={pad.t + 8} textAnchor="end" fontSize="9" fill="var(--muted)">{fmtNum(maxY)}</text>
+      {minY < 0 && (
+        <text x={pad.l - 4} y={pad.t + innerH} textAnchor="end" fontSize="9" fill="var(--muted)">{fmtNum(minY)}</text>
+      )}
+      {showAllLabels ? (
+        points.map((p, i) => (
+          <text key={i} x={p.x} y={hh - 6}
+                textAnchor={i === 0 ? 'start' : i === points.length-1 ? 'end' : 'middle'}
+                fontSize="8" fill="var(--muted)">{labelAt(p.d)}</text>
+        ))
+      ) : (
+        <>
+          <text x={pad.l} y={hh - 6} textAnchor="start" fontSize="9" fill="var(--muted)">{labelAt(data[0])}</text>
+          <text x={w - pad.r} y={hh - 6} textAnchor="end" fontSize="9" fill="var(--muted)">{labelAt(data[data.length-1])}</text>
+        </>
+      )}
+    </svg>
+  );
+}
+
+/* ============================================================
+   KALENDER: DATA HARI BESAR & UTIL
+   ============================================================ */
+const LS_RENCANA = 'kalender-catatan-v1'; // data "rencana" dari kalender (terpisah dari catatan amal)
+const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+const HARI = ["Minggu","Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"];
+
+const HARI_LIBUR = {
+  2024: [
+    [1,1,"Tahun Baru 2024 Masehi","libur"],[2,8,"Isra Mikraj Nabi Muhammad SAW","libur"],
+    [2,9,"Cuti Bersama Tahun Baru Imlek","cuti"],[2,10,"Tahun Baru Imlek 2575 Kongzili","libur"],
+    [3,10,"Hari Suci Nyepi (Tahun Baru Saka 1946)","libur"],[3,11,"Cuti Bersama Hari Suci Nyepi","cuti"],
+    [3,29,"Wafat Isa Al Masih","libur"],[3,31,"Hari Paskah","peringatan"],
+    [4,8,"Cuti Bersama Idul Fitri 1445 H","cuti"],[4,9,"Cuti Bersama Idul Fitri 1445 H","cuti"],
+    [4,10,"Hari Raya Idul Fitri 1445 H","libur"],[4,11,"Hari Raya Idul Fitri 1445 H (Hari Kedua)","libur"],
+    [4,12,"Cuti Bersama Idul Fitri 1445 H","cuti"],[4,15,"Cuti Bersama Idul Fitri 1445 H","cuti"],
+    [5,1,"Hari Buruh Internasional","libur"],[5,9,"Kenaikan Isa Al Masih","libur"],
+    [5,10,"Cuti Bersama Kenaikan Isa Al Masih","cuti"],[5,23,"Hari Raya Waisak 2568 BE","libur"],
+    [5,24,"Cuti Bersama Hari Raya Waisak","cuti"],[6,1,"Hari Lahir Pancasila","libur"],
+    [6,17,"Hari Raya Idul Adha 1445 H","libur"],[6,18,"Cuti Bersama Idul Adha 1445 H","cuti"],
+    [7,7,"Tahun Baru Islam 1446 H","libur"],[8,17,"Hari Kemerdekaan Republik Indonesia","libur"],
+    [9,16,"Maulid Nabi Muhammad SAW","libur"],[12,24,"Cuti Bersama Hari Raya Natal","cuti"],
+    [12,25,"Hari Raya Natal","libur"],[12,26,"Cuti Bersama Hari Raya Natal","cuti"]
+  ],
+  2025: [
+    [1,1,"Tahun Baru 2025 Masehi","libur"],[1,27,"Isra Mikraj Nabi Muhammad SAW","libur"],
+    [1,28,"Cuti Bersama Tahun Baru Imlek","cuti"],[1,29,"Tahun Baru Imlek 2576 Kongzili","libur"],
+    [3,29,"Hari Suci Nyepi (Tahun Baru Saka 1947)","libur"],[3,31,"Hari Raya Idul Fitri 1446 H","libur"],
+    [4,1,"Hari Raya Idul Fitri 1446 H (Hari Kedua)","libur"],[4,2,"Cuti Bersama Idul Fitri 1446 H","cuti"],
+    [4,3,"Cuti Bersama Idul Fitri 1446 H","cuti"],[4,4,"Cuti Bersama Idul Fitri 1446 H","cuti"],
+    [4,7,"Cuti Bersama Idul Fitri 1446 H","cuti"],[4,18,"Wafat Isa Al Masih","libur"],
+    [4,20,"Hari Paskah","peringatan"],[5,1,"Hari Buruh Internasional","libur"],
+    [5,12,"Hari Raya Waisak 2569 BE","libur"],[5,13,"Cuti Bersama Hari Raya Waisak","cuti"],
+    [5,29,"Kenaikan Isa Al Masih","libur"],[5,30,"Cuti Bersama Kenaikan Isa Al Masih","cuti"],
+    [6,1,"Hari Lahir Pancasila","libur"],[6,6,"Hari Raya Idul Adha 1446 H","libur"],
+    [6,9,"Cuti Bersama Idul Adha 1446 H","cuti"],[6,27,"Tahun Baru Islam 1447 H","libur"],
+    [8,17,"Hari Kemerdekaan Republik Indonesia","libur"],[9,5,"Maulid Nabi Muhammad SAW","libur"],
+    [12,25,"Hari Raya Natal","libur"],[12,26,"Cuti Bersama Hari Raya Natal","cuti"]
+  ],
+  2026: [
+    [1,1,"Tahun Baru 2026 Masehi","libur"],[1,16,"Isra Mikraj Nabi Muhammad SAW","libur"],
+    [2,17,"Tahun Baru Imlek 2577 Kongzili","libur"],[3,19,"Hari Suci Nyepi (Tahun Baru Saka 1948)","libur"],
+    [3,20,"Hari Raya Idul Fitri 1447 H","libur"],[3,21,"Hari Raya Idul Fitri 1447 H (Hari Kedua)","libur"],
+    [4,3,"Wafat Isa Al Masih","libur"],[4,5,"Hari Paskah","peringatan"],
+    [5,1,"Hari Buruh Internasional","libur"],[5,14,"Kenaikan Isa Al Masih","libur"],
+    [5,27,"Hari Raya Idul Adha 1447 H","libur"],[5,31,"Hari Raya Waisak 2570 BE","libur"],
+    [6,1,"Hari Lahir Pancasila","libur"],[6,16,"Tahun Baru Islam 1448 H","libur"],
+    [8,17,"Hari Kemerdekaan Republik Indonesia","libur"],[8,25,"Maulid Nabi Muhammad SAW","libur"],
+    [12,25,"Hari Raya Natal","libur"]
+  ]
+};
+
+const PERINGATAN_TETAP = [
+  [1,3,"Hari Amal Bakti Kementerian Agama"],[1,5,"Hari KOWAL"],[1,10,"Hari Gerakan Satu Juta Pohon"],
+  [1,15,"Hari Dharma Samudera"],[1,25,"Hari Gizi Nasional"],[2,9,"Hari Pers Nasional"],
+  [2,21,"Hari Bahasa Ibu Internasional"],[3,1,"Hari Penegakan Kedaulatan Negara"],
+  [3,6,"Hari Kostrad"],[3,8,"Hari Perempuan Internasional"],[3,9,"Hari Musik Nasional"],
+  [3,21,"Hari Puisi Sedunia"],[3,22,"Hari Air Sedunia"],[3,23,"Hari Meteorologi Sedunia"],
+  [3,24,"Hari Tuberkulosis Sedunia"],[4,6,"Hari Nelayan Indonesia"],[4,9,"Hari TNI AU"],
+  [4,19,"Hari Hansip"],[4,21,"Hari Kartini"],[4,22,"Hari Bumi"],[4,23,"Hari Buku Sedunia"],
+  [4,28,"Hari Puisi Nasional"],[5,2,"Hari Pendidikan Nasional"],[5,5,"Hari Lembaga Sosial Desa"],
+  [5,20,"Hari Kebangkitan Nasional"],[5,21,"Hari Reformasi"],[6,5,"Hari Lingkungan Hidup Sedunia"],
+  [6,22,"Hari Ulang Tahun Kota Jakarta"],[6,24,"Hari Bidan Nasional"],[6,29,"Hari KB Nasional"],
+  [7,1,"Hari Bhayangkara"],[7,12,"Hari Koperasi Indonesia"],[7,22,"Hari Kejaksaan RI"],
+  [7,23,"Hari Anak Nasional"],[7,24,"Hari Kebaya Nasional"],[8,10,"Hari Veteran Nasional"],
+  [8,14,"Hari Pramuka"],[8,18,"Hari Konstitusi RI"],[8,21,"Hari Maritim Nasional"],
+  [9,1,"Hari Polwan"],[9,8,"Hari Aksara Internasional"],[9,9,"Hari Olahraga Nasional"],
+  [9,11,"Hari RRI"],[9,14,"Hari Kunjung Perpustakaan"],[9,17,"Hari Palang Merah Nasional"],
+  [9,21,"Hari Perdamaian Dunia"],[9,24,"Hari Tani Nasional"],[9,28,"Hari Kereta Api Indonesia"],
+  [10,1,"Hari Kesaktian Pancasila"],[10,2,"Hari Batik Nasional"],[10,5,"Hari TNI"],
+  [10,16,"Hari Parlemen Indonesia"],[10,22,"Hari Santri Nasional"],[10,24,"Hari Dokter Nasional"],
+  [10,28,"Hari Sumpah Pemuda"],[11,5,"Hari Cinta Puspa dan Satwa Nasional"],[11,10,"Hari Pahlawan"],
+  [11,12,"Hari Kesehatan Nasional"],[11,25,"Hari Guru Nasional"],[11,28,"Hari Menanam Pohon Indonesia"],
+  [12,1,"Hari AIDS Sedunia"],[12,3,"Hari Disabilitas Internasional"],[12,9,"Hari Anti Korupsi Sedunia"],
+  [12,13,"Hari Nusantara"],[12,15,"Hari Juang Kartika TNI AD"],[12,19,"Hari Bela Negara"],[12,22,"Hari Ibu"]
+];
+
+const petaLibur = {};
+Object.keys(HARI_LIBUR).forEach(y => HARI_LIBUR[y].forEach(([m, d, n, t]) => {
+  (petaLibur[y + "-" + m + "-" + d] = petaLibur[y + "-" + m + "-" + d] || []).push({ nama: n, jenis: t });
+}));
+const petaPeringatan = {};
+PERINGATAN_TETAP.forEach(([m, d, n]) => {
+  (petaPeringatan[m + "-" + d] = petaPeringatan[m + "-" + d] || []).push({ nama: n, jenis: "peringatan" });
+});
+function hariBesar(d) {
+  return (petaLibur[d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate()] || [])
+    .concat(petaPeringatan[(d.getMonth() + 1) + "-" + d.getDate()] || []);
+}
+const warnaJenis = t => t === "libur" ? "var(--weekend)" : t === "cuti" ? "var(--cuti)" : "var(--accent)";
+const labelJenis = t => t === "libur" ? "Libur Nasional" : t === "cuti" ? "Cuti Bersama" : "Hari Besar / Peringatan";
+const urutanJenis = t => (t === "libur" ? 0 : t === "cuti" ? 1 : 2);
+const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+function dayOfYear(d) { return Math.round((startOfDay(d) - new Date(d.getFullYear(), 0, 1)) / 86400000) + 1; }
+function isoWeek(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+  return Math.ceil(((t - new Date(Date.UTC(t.getUTCFullYear(), 0, 1))) / 86400000 + 1) / 7);
+}
+function selisih(d, today) {
+  const n = Math.round((startOfDay(d) - startOfDay(today)) / 86400000);
+  if (n === 0) return "Hari ini";
+  if (n === 1) return "Besok";
+  if (n === -1) return "Kemarin";
+  return n > 0 ? n + " hari lagi" : Math.abs(n) + " hari lalu";
+}
+
+/* Penyimpanan RENCANA (data dari kalender) — terpisah dari records amal */
+function bacaCatatanLokal() {
+  const s = localStorage.getItem(LS_RENCANA);
+  if (!s) return [];
+  const data = JSON.parse(s);
+  if (!Array.isArray(data)) throw new Error("Format data catatan di browser tidak valid.");
+  return data;
+}
+function simpanCatatanLokal(data) { localStorage.setItem(LS_RENCANA, JSON.stringify(data)); }
+function buatIdCatatan() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+  return "catatan-" + Date.now() + "-" + Math.random().toString(36).slice(2, 9);
+}
+
+/* Catatan progres amal (dari sistem amal) */
+function getNotes(rec) {
+  if (Array.isArray(rec?.catatanItems)) return rec.catatanItems;
+  return rec?.catatan?.trim() ? [{ id: 'legacy', title: 'Catatan', content: rec.catatan }] : [];
+}
+const sifatColor = s => s === 'haram' ? 'var(--haram)' : s === 'makruh' ? 'var(--makruh)' : 'var(--sunah)';
+
+const itemColor = a => a.defaultChecked ? 'var(--sunah)' : sifatColor(a.sifat);
+/* tanggal -> daftar { amal, periodeKey, record, checked, missed } */
+function buildDayMap(amalList, records, simDate) {
+  const map = {};
+  const todayKey = toKey(simDate);
+  amalList.forEach(a => {
+    const recs = records[a.id] || {};
+    const keys = new Set(Object.keys(recs));
+    if (a.periode === 'harian') getAllPeriodKeys(a, simDate).forEach(pk => keys.add(pk));
+    keys.forEach(pk => {
+      const r = recs[pk];
+      if (!r && a.periode !== 'harian') return;
+      if (a.periode === 'harian' && pk > todayKey) return;
+      const checked = effChecked(a, r);
+      const k = a.periode === 'harian' ? pk : (checked ? (r.tanggalCheck || r.tanggalUpdate) : r.tanggalUpdate);
+      if (!k) return;
+      const strict = a.defaultChecked || a.sifat === 'wajib' || a.sifat === 'sunah';
+      const missed = a.periode === 'harian' && pk < todayKey && !checked && strict;
+      if (!(checked || missed || getNotes(r).length)) return;
+      (map[k] = map[k] || []).push({ amal: a, periodeKey: pk, record: r, checked, missed });
+    });
+  });
+  return map;
+}
+
+/* ============================================================
+   KALENDER: GRID BULAN (dipakai Tab Kalender & kalender progres amal)
+   ============================================================ */
+function Dot({ color, hollow }) {
+  return <span className="w-1 h-1 rounded-full"
+               style={hollow ? { border: '1px solid ' + color, boxSizing: 'border-box' } : { background: color }} />;
+}
+function NavBtn({ dir, onClick, label }) {
+  return (
+    <button onClick={onClick} aria-label={label}
+            className="w-11 h-11 rounded-full flex items-center justify-center active:scale-90 transition"
+            style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}>
+      <svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+        <path d={dir === 'l' ? 'M15 6l-6 6 6 6' : 'M9 6l6 6-6 6'} />
+      </svg>
+    </button>
+  );
+}
+
+// cellInfo(d, inMonth) -> { color, dots: [{c, hollow}], fill }
+function CalendarGrid({ today, selected, onSelect, cellInfo, compact }) {
+  const [view, setView] = useState({ y: selected.getFullYear(), m: selected.getMonth() });
+  const [picker, setPicker] = useState(null);
+  const [yearBase, setYearBase] = useState(Math.floor(selected.getFullYear() / 12) * 12);
+  const touch = useRef(null);
+  useEffect(() => { setView({ y: selected.getFullYear(), m: selected.getMonth() }); }, [selected.getFullYear(), selected.getMonth()]);
+
+  const goMonth = delta => { const d = new Date(view.y, view.m + delta, 1); setView({ y: d.getFullYear(), m: d.getMonth() }); };
+  const first = new Date(view.y, view.m, 1).getDay();
+  const total = Math.ceil((first + new Date(view.y, view.m + 1, 0).getDate()) / 7) * 7;
+  const cells = Array.from({ length: total }, (_, i) => new Date(view.y, view.m, 1 - first + i));
+  const onTouchStart = e => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; };
+  const onTouchEnd = e => {
+    if (!touch.current) return;
+    const dx = e.changedTouches[0].clientX - touch.current.x;
+    const dy = e.changedTouches[0].clientY - touch.current.y;
+    touch.current = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) goMonth(dx < 0 ? 1 : -1);
+  };
+  const pickBtn = (label, active, onClick) => (
+    <button key={label} onClick={onClick} className="py-3 rounded-2xl text-base font-medium active:scale-95 transition"
+            style={active ? { background: 'var(--accent)', color: 'var(--accent-text)' } : { background: 'var(--soft)', color: 'var(--text)' }}>
+      {label}
+    </button>
+  );
+
+  let body;
+  if (picker === 'month') {
+    body = <div className="grid grid-cols-3 gap-2 p-3">
+      {BULAN.map((n, i) => pickBtn(n, i === view.m, () => { setView({ y: view.y, m: i }); setPicker(null); }))}
+    </div>;
+  } else if (picker === 'year') {
+    body = <div>
+      <div className="flex items-center justify-between px-3 pt-3">
+        <NavBtn dir="l" label="Tahun sebelumnya" onClick={() => setYearBase(yearBase - 12)} />
+        <span className="text-sm" style={{ color: 'var(--muted)' }}>{yearBase + ' – ' + (yearBase + 11)}</span>
+        <NavBtn dir="r" label="Tahun berikutnya" onClick={() => setYearBase(yearBase + 12)} />
+      </div>
+      <div className="grid grid-cols-3 gap-2 p-3">
+        {Array.from({ length: 12 }, (_, i) => yearBase + i).map(y =>
+          pickBtn(String(y), y === view.y, () => { setView({ y, m: view.m }); setPicker('month'); }))}
+      </div>
+    </div>;
+  } else {
+    body = <div className="px-2 pb-3" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      <div className="grid grid-cols-7 py-2">
+        {HARI_PENDEK.map((n, i) => (
+          <div key={n} className="text-center text-xs font-semibold uppercase tracking-wide"
+               style={{ color: i === 0 ? 'var(--weekend)' : 'var(--muted)' }}>{n}</div>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-y-1">
+        {cells.map(d => {
+          const inMonth = d.getMonth() === view.m;
+          const isToday = same(d, today), isSel = same(d, selected);
+          const info = cellInfo(d, inMonth);
+          let style = { color: inMonth ? info.color : 'var(--muted)' };
+          if (!inMonth) style.opacity = 0.42;
+          if (info.fill && inMonth) style = { background: info.fill, color: '#fff', fontWeight: 600 };
+          if (isToday) style = { background: 'var(--accent)', color: 'var(--accent-text)', fontWeight: 700 };
+          else if (isSel) style = { ...style, boxShadow: 'inset 0 0 0 2px var(--accent)', opacity: 1, ...(info.fill && inMonth ? {} : { background: 'var(--soft)' }) };
+          return (
+            <div key={d.getTime()} className="flex flex-col items-center">
+              <button className="cell w-11 h-11 rounded-full text-base flex items-center justify-center transition relative"
+                      style={style} aria-current={isToday ? 'date' : undefined}
+                      aria-label={HARI[d.getDay()] + ', ' + d.getDate() + ' ' + BULAN[d.getMonth()] + ' ' + d.getFullYear()}
+                      onClick={() => onSelect(startOfDay(d))}>{d.getDate()}</button>
+              <div className="flex gap-[3px] h-1.5 mt-0.5">
+                {info.dots.slice(0, 4).map((x, i) => <Dot key={i} color={x.c} hollow={x.hollow} />)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>;
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-3">
+        <div className="min-w-0">
+          <button onClick={() => setPicker(picker === 'month' ? null : 'month')}
+                  className={(compact ? 'text-xl' : 'text-2xl') + ' font-bold leading-tight active:opacity-60 block text-left truncate'}>
+            {BULAN[view.m]}
+          </button>
+          <button onClick={() => { setYearBase(Math.floor(view.y / 12) * 12); setPicker(picker === 'year' ? null : 'year'); }}
+                  className="block text-base font-medium active:opacity-60 text-left" style={{ color: 'var(--accent)' }}>
+            {view.y}
+          </button>
+        </div>
+        <div className="flex gap-2 shrink-0">
+          <NavBtn dir="l" label="Bulan sebelumnya" onClick={() => { setPicker(null); goMonth(-1); }} />
+          <NavBtn dir="r" label="Bulan berikutnya" onClick={() => { setPicker(null); goMonth(1); }} />
+        </div>
+      </div>
+      <div className="rounded-3xl overflow-hidden" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>{body}</div>
+    </div>
+  );
+}
+
+/* ============================================================
+   PANEL CATATAN AMAL PER TANGGAL (accordion per amal)
+   ============================================================ */
+function AmalDayPanel({ items, onManage, emptyText }) {
+  const [open, setOpen] = useState({});
+  if (!items.length) {
+    return <div className="text-sm px-1 py-3" style={{ color: 'var(--muted)' }}>{emptyText}</div>;
+  }
+  return (
+    <div className="space-y-2">
+      {items.map(it => {
+        const key = it.amal.id + '|' + it.periodeKey;
+        const isOpen = open[key] ?? items.length === 1;
+        const rec = it.record;
+        const notes = getNotes(rec);
+        const dcA = !!it.amal.defaultChecked;
+        const status = it.checked ? (dcA ? 'Berhasil ditinggalkan' : 'Dikerjakan') : it.missed ? (dcA ? 'Gagal' : 'Bolong') : 'Catatan';
+        const sc = it.checked ? itemColor(it.amal) : it.missed ? 'var(--neg)' : 'var(--muted)';
+        return (
+          <div key={key} className="rounded-xl overflow-hidden" style={{ background: 'var(--soft)' }}>
+            <button onClick={() => setOpen(o => ({ ...o, [key]: !isOpen }))}
+                    className="w-full flex items-center gap-2 p-2.5 text-left active:opacity-70">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: sc }} />
+              <span className="flex-1 min-w-0 text-sm font-semibold truncate">{it.amal.nama}</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
+                    style={{ background: 'var(--card)', color: sc }}>{status}</span>
+              <span style={{ color: 'var(--muted)' }}>{isOpen ? '▴' : '▾'}</span>
+            </button>
+            {isOpen && (
+              <div className="px-3 pb-3">
+                <div className="text-[11px] mb-2" style={{ color: 'var(--muted)' }}>
+                  {SIFAT_INFO[it.amal.sifat].label + ' · ' + fmtNum(it.amal.nilai, 4) + ' poin · ' + it.amal.periode}
+                  {it.checked && Number(rec?.bonus) ? ' · bonus ' + (rec.bonus > 0 ? '+' : '') + fmtNum(rec.bonus) : ''}
+                </div>
+                {notes.length === 0
+                  ? <div className="text-xs" style={{ color: 'var(--muted)' }}>Belum ada catatan progres.</div>
+                  : <div className="space-y-1.5">
+                      {notes.map(n => (
+                        <div key={n.id} className="rounded-lg p-2" style={{ background: 'var(--card)' }}>
+                          <div className="text-xs font-semibold break-words">{n.title}</div>
+                          {n.content && <div className="text-xs mt-0.5 whitespace-pre-wrap break-words" style={{ color: 'var(--muted)' }}>{n.content}</div>}
+                        </div>
+                      ))}
+                    </div>}
+                {onManage && (
+                  <button onClick={() => onManage(it.amal, it.periodeKey)}
+                          className="mt-2 px-3 py-1.5 rounded-full text-xs font-semibold active:scale-95"
+                          style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+                    {it.checked ? 'Kelola progres & catatan' : 'Centang / tulis catatan'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ============================================================
+   KALENDER PROGRES AMAL (di Lihat Semua) — hijau/kuning/merah sesuai sifat
+   ============================================================ */
+function AmalCalendar({ amalList, records, simDate, onManage }) {
+  const [selected, setSelected] = useState(startOfDay(simDate));
+  const [rencana, setRencana] = useState([]);
+  useEffect(() => { try { setRencana(bacaCatatanLokal()); } catch (e) {} }, []);
+  const dayMap = useMemo(() => buildDayMap(amalList, records, simDate), [amalList, records, simDate]);
+  const rencanaByDate = useMemo(() => {
+    const m = {};
+    rencana.forEach(n => { if (n && n.tanggal) (m[n.tanggal] = m[n.tanggal] || []).push(n); });
+    return m;
+  }, [rencana]);
+  const single = amalList.length === 1;
+  const cellInfo = (d) => {
+    const k = toKey(d);
+    const items = dayMap[k] || [];
+    const done = items.find(it => it.checked);
+    const fill = single && done ? itemColor(done.amal) : null;
+    const dots = [];
+    if (!fill) items.forEach(it => {
+      if (it.checked) dots.push({ c: itemColor(it.amal) });
+      else if (it.missed) dots.push({ c: 'var(--neg)', hollow: true });
+    });
+    if (items.some(it => getNotes(it.record).length > 0)) dots.push({ c: 'var(--amal)' });
+    if ((rencanaByDate[k] || []).length > 0) dots.push({ c: 'var(--note)' });
+    return { color: d.getDay() === 0 ? 'var(--weekend)' : 'var(--text)', dots, fill };
+  };
+  const selKey = toKey(selected);
+  const sel = dayMap[selKey] || [];
+  const selRencana = rencanaByDate[selKey] || [];
+  return (
+    <div>
+      <CalendarGrid today={startOfDay(simDate)} selected={selected} onSelect={setSelected} cellInfo={cellInfo} compact />
+      <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 mt-2 mb-3 text-[10px]" style={{ color: 'var(--muted)' }}>
+        <span className="flex items-center gap-1"><Dot color="var(--sunah)" />Dikerjakan</span>
+        <span className="flex items-center gap-1"><Dot color="var(--makruh)" />Makruh</span>
+        <span className="flex items-center gap-1"><Dot color="var(--haram)" />Haram</span>
+        <span className="flex items-center gap-1"><Dot color="var(--neg)" hollow />Bolong</span>
+        <span className="flex items-center gap-1"><Dot color="var(--amal)" />Catatan progres</span>
+        <span className="flex items-center gap-1"><Dot color="var(--note)" />Rencana</span>
+      </div>
+      <div className="text-xs font-bold px-1 mb-2">{formatDateFull(selected)}</div>
+      <AmalDayPanel key={selKey} items={sel} onManage={onManage}
+                    emptyText="Tidak ada data progres atau catatan amal pada tanggal ini." />
+      {selRencana.length > 0 && (
+        <div className="mt-3">
+          <div className="text-xs font-bold px-1 mb-2">Rencana</div>
+          <div className="space-y-2">
+            {selRencana.map(n => (
+              <div key={n.id} className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold break-words">{n.judul}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
+                        style={n.status === 'selesai' ? { background: '#059669', color: '#fff' } : { background: 'var(--card)', color: 'var(--accent)', border: '1px solid var(--accent)' }}>
+                    {n.status === 'selesai' ? 'Selesai' : 'Rencana'}
+                  </span>
+                </div>
+                {n.catatan && <div className="text-xs mt-1 whitespace-pre-wrap break-words" style={{ color: 'var(--muted)' }}>{n.catatan}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Bagian kalender di Lihat Semua: single = langsung, all = accordion per amal */
+function CalendarSection({ mode, amalList, records, simDate, onManage }) {
+  const [open, setOpen] = useState({});
+  if (amalList.length === 0) return null;
+  const wrap = { background: 'var(--card)', border: '1px solid var(--line)' };
+  if (mode === 'single') {
+    return (
+      <div className="rounded-3xl p-4" style={wrap}>
+        <div className="text-sm font-bold mb-3 px-1">Kalender Progres</div>
+        <AmalCalendar amalList={amalList} records={records} simDate={simDate} onManage={onManage} />
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div className="text-[11px] font-bold uppercase mb-2 px-1 tracking-wide" style={{ color: 'var(--muted)' }}>Kalender Progres per Amal</div>
+      {amalList.map(a => (
+        <div key={a.id} className="rounded-2xl mb-2 overflow-hidden" style={wrap}>
+          <button onClick={() => setOpen(o => ({ ...o, [a.id]: !o[a.id] }))}
+                  className="w-full flex items-center gap-2 p-3 text-left active:opacity-70">
+            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: SIFAT_INFO[a.sifat].color }} />
+            <span className="flex-1 min-w-0 text-sm font-semibold truncate">{a.nama}</span>
+            <span className="text-[10px]" style={{ color: 'var(--muted)' }}>{a.periode}</span>
+            <span style={{ color: 'var(--muted)' }}>{open[a.id] ? '▴' : '▾'}</span>
+          </button>
+          {open[a.id] && (
+            <div className="px-3 pb-3">
+              <AmalCalendar amalList={[a]} records={records} simDate={simDate} onManage={onManage} />
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ============================================================
+   TAB KALENDER (hari besar + rencana dari kalender + catatan progres amal)
+   ============================================================ */
+function TabKalender({ amal, records, simDate, onManage }) {
+  const today = startOfDay(simDate);
+  const [selected, setSelected] = useState(today);
+  const [rencana, setRencana] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [fJudul, setFJudul] = useState('');
+  const [fCatatan, setFCatatan] = useState('');
+  const [fStatus, setFStatus] = useState('rencana');
+  const selectedKey = toKey(selected);
+
+  const loadRencana = () => {
+    setLoading(true); setError(null);
+    try { setRencana(bacaCatatanLokal()); }
+    catch (err) { setError('Gagal membaca catatan: ' + err.message); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { loadRencana(); }, []);
+
+  const byDate = useMemo(() => {
+    const m = {};
+    rencana.forEach(n => { if (n && n.tanggal) (m[n.tanggal] = m[n.tanggal] || []).push(n); });
+    return m;
+  }, [rencana]);
+  const dayMap = useMemo(() => buildDayMap(amal, records, simDate), [amal, records, simDate]);
+  const selRencana = byDate[selectedKey] || [];
+  const selAmal = (dayMap[selectedKey] || []).filter(it => getNotes(it.record).length > 0);
+
+  const closeForm = () => { setShowForm(false); setEditing(null); setFJudul(''); setFCatatan(''); setFStatus('rencana'); };
+  useEffect(() => { closeForm(); }, [selectedKey]);
+  const openAdd = () => { closeForm(); setShowForm(true); };
+  const openEdit = n => { setEditing(n); setFJudul(n.judul || ''); setFCatatan(n.catatan || ''); setFStatus(n.status === 'selesai' ? 'selesai' : 'rencana'); setShowForm(true); };
+
+  const submitForm = () => {
+    if (!fJudul.trim()) { alert('Judul catatan wajib diisi.'); return; }
+    setSaving(true);
+    try {
+      const lama = bacaCatatanLokal();
+      let baru;
+      if (editing) {
+        if (!lama.some(n => String(n.id) === String(editing.id))) throw new Error('Catatan yang ingin diedit tidak ditemukan.');
+        baru = lama.map(n => String(n.id) === String(editing.id)
+          ? { ...n, judul: fJudul.trim(), catatan: fCatatan.trim(), status: fStatus, diperbaruiPada: new Date().toISOString() } : n);
+      } else {
+        baru = [...lama, { id: buatIdCatatan(), tanggal: selectedKey, judul: fJudul.trim(), catatan: fCatatan.trim(), status: fStatus, dibuatPada: new Date().toISOString() }];
+      }
+      simpanCatatanLokal(baru); setRencana(baru); setError(null); closeForm();
+    } catch (err) { alert('Gagal menyimpan: ' + err.message); }
+    finally { setSaving(false); }
+  };
+  const handleDelete = id => {
+    if (!confirm('Hapus catatan ini?')) return;
+    try {
+      const baru = bacaCatatanLokal().filter(n => String(n.id) !== String(id));
+      simpanCatatanLokal(baru); setRencana(baru); setError(null);
+    } catch (err) { alert('Gagal menghapus: ' + err.message); }
+  };
+
+  const cellInfo = (d, inMonth) => {
+    const hb = hariBesar(d);
+    const libur = hb.some(x => x.jenis === 'libur'), cuti = hb.some(x => x.jenis === 'cuti'), per = hb.some(x => x.jenis === 'peringatan');
+    const k = toKey(d);
+    let color = 'var(--text)';
+    if (libur || d.getDay() === 0) color = 'var(--weekend)'; else if (cuti) color = 'var(--cuti)';
+    const dots = [];
+    if (libur) dots.push({ c: 'var(--weekend)' });
+    if (cuti) dots.push({ c: 'var(--cuti)' });
+    if ((byDate[k] || []).length) dots.push({ c: 'var(--note)' });
+    if ((dayMap[k] || []).some(it => getNotes(it.record).length)) dots.push({ c: 'var(--amal)' });
+    if (per) dots.push({ c: 'var(--accent)' });
+    return { color, dots };
+  };
+
+  const monthY = selected.getFullYear(), monthM = selected.getMonth();
+  const daftarBulan = [];
+  for (let t = 1; t <= new Date(monthY, monthM + 1, 0).getDate(); t++) {
+    const d = new Date(monthY, monthM, t);
+    hariBesar(d).forEach(x => daftarBulan.push({ tanggal: d, nama: x.nama, jenis: x.jenis }));
+  }
+  daftarBulan.sort((a, b) => a.tanggal.getDate() - b.tanggal.getDate() || urutanJenis(a.jenis) - urutanJenis(b.jenis));
+  const jmlLibur = daftarBulan.filter(x => x.jenis !== 'peringatan').length;
+  const hbTerpilih = hariBesar(selected);
+  const card = { background: 'var(--card)', border: '1px solid var(--line)' };
+  const inputStyle = { background: 'var(--card)', color: 'var(--text)', border: '1px solid var(--line)' };
+
+  return (
+    <div>
+      <CalendarGrid today={today} selected={selected} onSelect={setSelected} cellInfo={cellInfo} />
+      <div className="flex items-center justify-center flex-wrap gap-x-4 gap-y-1 mt-3 text-[11px]" style={{ color: 'var(--muted)' }}>
+        <span className="flex items-center gap-1.5"><Dot color="var(--weekend)" />Libur</span>
+        <span className="flex items-center gap-1.5"><Dot color="var(--cuti)" />Cuti</span>
+        <span className="flex items-center gap-1.5"><Dot color="var(--note)" />Rencana</span>
+        <span className="flex items-center gap-1.5"><Dot color="var(--amal)" />Catatan Amal</span>
+        <span className="flex items-center gap-1.5"><Dot color="var(--accent)" />Hari Besar</span>
+      </div>
+
+      <div className="mt-4 rounded-3xl p-5" style={card}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-sm font-medium" style={{ color: 'var(--accent)' }}>{selisih(selected, today)}</div>
+            <div className="text-xl font-bold mt-0.5">{HARI[selected.getDay()] + ', ' + selected.getDate() + ' ' + BULAN[selected.getMonth()] + ' ' + selected.getFullYear()}</div>
+          </div>
+          <div className="text-4xl font-bold leading-none" style={{ color: 'var(--accent)' }}>{selected.getDate()}</div>
+        </div>
+        <div className="flex gap-6 mt-4 text-sm" style={{ color: 'var(--muted)' }}>
+          <span>{'Hari ke-' + dayOfYear(selected)}</span>
+          <span>{'Minggu ke-' + isoWeek(selected)}</span>
+          <span>{BULAN_PENDEK[selected.getMonth()] + ' ' + selected.getFullYear()}</span>
+        </div>
+        {hbTerpilih.length > 0 && (
+          <div className="mt-4 pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--line)' }}>
+            {hbTerpilih.map((x, i) => (
+              <div key={i} className="flex items-start gap-2.5">
+                <span className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0" style={{ background: warnaJenis(x.jenis) }} />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold leading-snug">{x.nama}</div>
+                  <div className="text-xs mt-0.5" style={{ color: warnaJenis(x.jenis) }}>{labelJenis(x.jenis)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* RENCANA — dibuat dari kalender (disimpan terpisah) */}
+      <div className="mt-4 rounded-3xl p-4" style={card}>
+        <div className="flex items-center justify-between px-1 pb-2 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm font-bold shrink-0">Rencana</span>
+            {!loading && !error && selRencana.length > 0 &&
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 font-semibold" style={{ background: 'var(--soft)', color: 'var(--accent)' }}>{selRencana.length}</span>}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {!showForm && <button onClick={openAdd} className="px-3 py-1.5 rounded-full text-xs font-semibold active:scale-95 transition" style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>+ Tambah</button>}
+            <button onClick={loadRencana} aria-label="Muat ulang rencana" className="w-8 h-8 rounded-full flex items-center justify-center active:scale-90 transition" style={{ background: 'var(--soft)', color: 'var(--muted)' }}>↻</button>
+          </div>
+        </div>
+        {error && <div className="mx-1 mt-2 p-3 rounded-xl text-xs leading-relaxed" style={{ background: 'rgba(225,29,72,.1)', color: 'var(--weekend)' }}><div className="font-bold mb-1">Penyimpanan lokal bermasalah</div>{error}</div>}
+        {loading && <div className="text-xs px-1 py-3" style={{ color: 'var(--muted)' }}>Memuat catatan...</div>}
+        {showForm && (
+          <div className="mt-1 p-3 rounded-2xl" style={{ background: 'var(--soft)' }}>
+            <div className="text-[11px] font-semibold mb-2" style={{ color: 'var(--accent)' }}>
+              {(editing ? 'Edit rencana · ' : 'Rencana baru · ') + formatDateShort(selected) + ' ' + selected.getFullYear()}
+            </div>
+            <input value={fJudul} onChange={e => setFJudul(e.target.value)} placeholder="Judul (mis. Meeting dengan tim)" maxLength={120} className="w-full px-3 py-2.5 rounded-xl text-sm mb-2" style={inputStyle} />
+            <textarea value={fCatatan} onChange={e => setFCatatan(e.target.value)} placeholder="Detail catatan (opsional)..." rows={3} maxLength={1000} className="w-full px-3 py-2.5 rounded-xl text-sm mb-2 resize-none" style={inputStyle} />
+            <select value={fStatus} onChange={e => setFStatus(e.target.value)} className="w-full px-3 py-2.5 rounded-xl text-sm mb-3" style={inputStyle}>
+              <option value="rencana">Rencana</option>
+              <option value="selesai">Selesai</option>
+            </select>
+            <div className="flex gap-2">
+              <button onClick={submitForm} disabled={saving} className="flex-1 py-2.5 rounded-xl text-sm font-semibold active:scale-[.98] transition" style={{ background: 'var(--accent)', color: 'var(--accent-text)', opacity: saving ? 0.6 : 1 }}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
+              <button onClick={closeForm} disabled={saving} className="px-4 py-2.5 rounded-xl text-sm font-medium active:scale-[.98] transition" style={inputStyle}>Batal</button>
+            </div>
+          </div>
+        )}
+        {!showForm && (selRencana.length === 0
+          ? <div className="text-sm px-1 py-3" style={{ color: 'var(--muted)' }}>{'Belum ada rencana. Ketuk "Tambah" untuk membuat rencana.'}</div>
+          : <div className="space-y-2 mt-1">
+              {selRencana.map(n => (
+                <div key={n.id} className="flex items-start gap-2 p-2.5 rounded-xl" style={{ background: 'var(--soft)' }}>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold break-words">{n.judul}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
+                            style={n.status === 'selesai' ? { background: '#059669', color: '#fff' } : { background: 'var(--card)', color: 'var(--accent)', border: '1px solid var(--accent)' }}>
+                        {n.status === 'selesai' ? 'Selesai' : 'Rencana'}
+                      </span>
+                    </div>
+                    {n.catatan && <div className="text-xs mt-1 leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--muted)' }}>{n.catatan}</div>}
+                  </div>
+                  <div className="flex flex-col gap-1 shrink-0">
+                    <button onClick={() => openEdit(n)} aria-label="Edit rencana" className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition text-xs" style={{ background: 'var(--card)', color: 'var(--accent)' }}>✎</button>
+                    <button onClick={() => handleDelete(n.id)} aria-label="Hapus rencana" className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition text-xs" style={{ background: 'var(--card)', color: 'var(--weekend)' }}>🗑</button>
+                  </div>
+                </div>
+              ))}
+            </div>)}
+      </div>
+
+      {/* CATATAN PROGRES AMAL — dari sistem amal (data terpisah dari rencana) */}
+      <div className="mt-4 rounded-3xl p-4" style={card}>
+        <div className="flex items-center gap-2 px-1 pb-2">
+          <span className="text-sm font-bold">Catatan Progres Amal</span>
+          {selAmal.length > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold" style={{ background: 'var(--soft)', color: 'var(--accent)' }}>{selAmal.length}</span>}
+        </div>
+        <AmalDayPanel key={selectedKey} items={selAmal} onManage={onManage} emptyText="Belum ada catatan progres amal pada tanggal ini." />
+      </div>
+
+      <div className="mt-4 rounded-3xl p-4" style={card}>
+        <div className="flex items-baseline justify-between px-1 pb-2">
+          <div className="text-sm font-bold">{'Hari Besar ' + BULAN[monthM] + ' ' + monthY}</div>
+          <div className="text-[11px]" style={{ color: 'var(--muted)' }}>{jmlLibur > 0 ? jmlLibur + ' hari libur/cuti' : 'tidak ada libur'}</div>
+        </div>
+        {!HARI_LIBUR[monthY] && <div className="text-[11px] px-1 pb-2 leading-snug" style={{ color: 'var(--cuti)' }}>{'Data libur nasional tahun ' + monthY + ' belum tersedia.'}</div>}
+        {daftarBulan.length === 0
+          ? <div className="text-sm px-1 py-3" style={{ color: 'var(--muted)' }}>Tidak ada hari besar pada bulan ini.</div>
+          : daftarBulan.map((x, i) => (
+              <button key={i} onClick={() => setSelected(startOfDay(x.tanggal))}
+                      className="list-item w-full flex items-start gap-3 py-2 px-1 text-left transition"
+                      style={same(x.tanggal, selected) ? { background: 'var(--soft)', borderRadius: 14 } : null}>
+                <div className="w-10 shrink-0 text-center pt-0.5">
+                  <div className="text-base font-bold leading-none" style={{ color: warnaJenis(x.jenis) }}>{x.tanggal.getDate()}</div>
+                  <div className="text-[10px] uppercase mt-1" style={{ color: 'var(--muted)' }}>{HARI_PENDEK[x.tanggal.getDay()]}</div>
+                </div>
+                <div className="flex-1 min-w-0 pt-0.5">
+                  <div className="text-sm font-medium leading-snug">{x.nama}</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: warnaJenis(x.jenis) }}>{labelJenis(x.jenis)}</div>
+                </div>
+              </button>
+            ))}
+      </div>
+
+      <button onClick={() => setSelected(today)} className="mt-4 w-full py-3.5 rounded-2xl text-base font-semibold active:scale-[.98] transition" style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Kembali ke hari ini</button>
+      <p className="text-center text-xs mt-3 leading-relaxed" style={{ color: 'var(--muted)' }}>Geser kiri atau kanan untuk ganti bulan. Ketuk nama bulan atau tahun untuk memilih cepat.</p>
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: SIDEBAR ITEM
+   ============================================================ */
+function SidebarItem({ icon, label, onClick, active }) {
+  return (
+    <button
+      onClick={onClick}
+      className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm text-left transition active:scale-[.98] mb-1"
+      style={{
+        background: active ? 'var(--accent)' : 'var(--soft)',
+        color: active ? 'var(--accent-text)' : 'var(--text)',
+        fontWeight: active ? 600 : 500,
+      }}>
+      <span className="text-base shrink-0" style={{ lineHeight: 1 }}>{icon}</span>
+      <span className="flex-1 truncate">{label}</span>
+    </button>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: FORM AMAL (tambah/edit template amal)
+   ============================================================ */
+function AmalForm({ initial, onSave, onCancel }) {
+  const [nama, setNama] = useState(initial?.nama || '');
+  const [sifat, setSifat] = useState(initial?.sifat || 'wajib');
+  const [nilai, setNilai] = useState(initial?.nilai ?? 1);
+  const [periode, setPeriode] = useState(initial?.periode || 'harian');
+  const [deadlineDay, setDeadlineDay] = useState(initial?.deadlineDay ?? 6);
+  const [deadlineDate, setDeadlineDate] = useState(initial?.deadlineDate ?? 28);
+  const [deadlineMonth, setDeadlineMonth] = useState(initial?.deadlineMonth ?? 12);
+  const [defaultChecked, setDefaultChecked] = useState(!!initial?.defaultChecked);
+  const [dcTouched, setDcTouched] = useState(!!initial);
+
+  const submit = () => {
+    if (!nama.trim()) { alert('Nama amal wajib diisi'); return; }
+    const n = Number(nilai);
+    if (!n || n <= 0) { alert('Nilai harus > 0'); return; }
+    onSave({
+      nama: nama.trim(),
+      sifat,
+      nilai: n,
+      periode,
+      deadlineDay: Number(deadlineDay),
+      deadlineDate: Number(deadlineDate),
+      deadlineMonth: Number(deadlineMonth),
+      defaultChecked,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center"
+         style={{ background: 'rgba(0,0,0,.5)', backdropFilter: 'blur(3px)' }}
+         onClick={onCancel}>
+      <div
+        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto"
+        style={{ background: 'var(--card)', color: 'var(--text)' }}
+        onClick={e => e.stopPropagation()}>
+
+        <div className="flex items-center justify-between mb-4">
+          <div className="text-lg font-bold">{initial ? 'Edit Amal' : 'Tambah Amal'}</div>
+          <button onClick={onCancel}
+                  className="w-8 h-8 rounded-full flex items-center justify-center"
+                  style={{ background: 'var(--soft)', color: 'var(--muted)' }}>✕</button>
+        </div>
+
+        <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Nama Amal</label>
+        <input
+          value={nama} onChange={e => setNama(e.target.value)}
+          placeholder="mis. Mandi, Olahraga, Belajar Inggris..."
+          maxLength={80}
+          className="w-full px-3 py-2.5 rounded-xl text-sm mb-3"
+          style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+
+        <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Sifat</label>
+        <div className="grid grid-cols-2 gap-2 mb-1">
+          {Object.keys(SIFAT_INFO).map(k => (
+            <button key={k} onClick={() => { setSifat(k); if (!dcTouched) setDefaultChecked(k === 'haram' || k === 'makruh'); }}
+                    className="py-2.5 rounded-xl text-sm font-semibold transition active:scale-95 flex items-center justify-center gap-1.5"
+                    style={{
+                      background: sifat === k ? SIFAT_INFO[k].color : 'var(--soft)',
+                      color: sifat === k ? '#fff' : 'var(--text)',
+                    }}>
+              <span>{SIFAT_INFO[k].icon}</span>
+              <span>{SIFAT_INFO[k].label}</span>
+            </button>
+          ))}
+        </div>
+        <div className="text-[10px] mb-3 text-center" style={{ color: 'var(--muted)' }}>
+          {SIFAT_INFO[sifat].desc}
+        </div>
+
+        <label className="flex items-start gap-3 p-3 rounded-xl mb-3 cursor-pointer" style={{ background: 'var(--soft)' }}>
+          <input type="checkbox" checked={defaultChecked}
+                 onChange={e => { setDefaultChecked(e.target.checked); setDcTouched(true); }}
+                 className="mt-0.5" style={{ width: 18, height: 18 }} />
+          <span>
+            <span className="block text-sm font-semibold">Tercentang secara default</span>
+            <span className="block text-[10px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
+              Cocok untuk amal "tidak melakukan sesuatu" (makruh/haram): dianggap berhasil sejak awal periode dan baru gagal jika centang dihapus. Mengubahnya pada amal lama mengubah arti centang di data lama.
+            </span>
+          </span>
+        </label>
+
+        <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Nilai (bobot poin per periode)</label>
+        <input
+          type="number" min="1" value={nilai}
+          onChange={e => setNilai(e.target.value)}
+          className="w-full px-3 py-2.5 rounded-xl text-sm mb-3"
+          style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+
+        <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Periode</label>
+        <div className="grid grid-cols-4 gap-1.5 mb-3">
+          {['harian','mingguan','bulanan','tahunan'].map(p => (
+            <button key={p} onClick={() => setPeriode(p)}
+                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{
+                      background: periode === p ? 'var(--accent)' : 'var(--soft)',
+                      color: periode === p ? 'var(--accent-text)' : 'var(--text)',
+                    }}>
+              {p.charAt(0).toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        {periode === 'mingguan' && (
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Deadline (hari)</label>
+            <div className="grid grid-cols-7 gap-1 mb-3">
+              {['Min','Sen','Sel','Rab','Kam','Jum','Sab'].map((nm, i) => (
+                <button key={i} onClick={() => setDeadlineDay(i)}
+                        className="py-2 rounded-lg text-xs font-semibold transition active:scale-95"
+                        style={{
+                          background: deadlineDay === i ? 'var(--accent)' : 'var(--soft)',
+                          color: deadlineDay === i ? 'var(--accent-text)' : 'var(--text)',
+                        }}>
+                  {nm}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {periode === 'bulanan' && (
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Deadline (tanggal)</label>
+            <input
+              type="number" min="1" max="31" value={deadlineDate}
+              onChange={e => setDeadlineDate(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl text-sm mb-3"
+              style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+          </div>
+        )}
+
+        {periode === 'tahunan' && (
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Deadline (bulan & tanggal)</label>
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              <input
+                type="number" min="1" max="12" value={deadlineMonth}
+                onChange={e => setDeadlineMonth(e.target.value)}
+                placeholder="Bulan"
+                className="w-full px-3 py-2.5 rounded-xl text-sm"
+                style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+              <input
+                type="number" min="1" max="31" value={deadlineDate}
+                onChange={e => setDeadlineDate(e.target.value)}
+                placeholder="Tanggal"
+                className="w-full px-3 py-2.5 rounded-xl text-sm"
+                style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+            </div>
+          </div>
+        )}
+
+        <div className="flex gap-2 mt-2">
+          <button onClick={submit}
+                  className="flex-1 py-3 rounded-xl text-sm font-bold active:scale-[.98] transition"
+                  style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+            Simpan
+          </button>
+          <button onClick={onCancel}
+                  className="px-4 py-3 rounded-xl text-sm font-medium active:scale-[.98] transition"
+                  style={{ background: 'var(--soft)', color: 'var(--text)' }}>
+            Batal
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: POPUP AMAL (konfirmasi / bonus / edit done)
+   ============================================================ */
+function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, onClose }) {
+  const isDone = effChecked(amal, record);
+  const dc = !!amal.defaultChecked;
+  const [step, setStep] = useState(isDone ? 'edit' : 'konfirmasi');
+  useEffect(() => { setStep(isDone ? 'edit' : 'konfirmasi'); }, [isDone]);
+  const legacyNotes = record?.catatan?.trim()
+    ? [{ id: 'legacy-' + amal.id + '-' + periodeKey, title: 'Catatan lama', content: record.catatan }]
+    : [];
+  const notes = Array.isArray(record?.catatanItems) ? record.catatanItems : legacyNotes;
+  const [noteListOpen, setNoteListOpen] = useState(false);
+  const [selectedNoteId, setSelectedNoteId] = useState(
+    notes.length === 1 ? notes[0].id : null
+  );
+  const selectedNote = notes.find(n => n.id === selectedNoteId) || null;
+  const [catatan, setCatatan] = useState(notes.length === 1 ? notes[0].content : '');
+  const [judul, setJudul] = useState(notes.length === 1 ? notes[0].title : '');
+  const [bonus, setBonus] = useState(record?.bonus ? String(record.bonus) : '');
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const info = SIFAT_INFO[amal.sifat];
+  const updateDraft = (note) => {
+    setSelectedNoteId(note?.id || null);
+    setCatatan(note?.content || '');
+    setJudul(note?.title || '');
+    setNoteListOpen(false);
+  };
+  const saveNote = (asNew = false) => {
+    const content = catatan.trim();
+    const title = judul.trim() || (content ? content.split('\n')[0].slice(0, 36) : 'Catatan tanpa judul');
+    let nextNotes;
+    if (selectedNoteId && !asNew) {
+      nextNotes = notes.map(n => n.id === selectedNoteId ? { ...n, title, content } : n);
+    } else {
+      nextNotes = [...notes, { id: 'note-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7), title, content }];
+    }
+    if (onSaveNotes(nextNotes, 'Catatan berhasil disimpan.')) {
+      setConfirmOpen(false);
+      if (asNew || !selectedNoteId) updateDraft(null);
+    }
+  };
+  const getNotesWithDraft = () => {
+    if (!selectedNoteId && !catatan.trim() && !judul.trim()) return notes;
+    const content = catatan.trim();
+    const title = judul.trim() || (content ? content.split('\n')[0].slice(0, 36) : 'Catatan tanpa judul');
+    if (selectedNoteId) {
+      return notes.map(n => n.id === selectedNoteId ? { ...n, title, content } : n);
+    }
+    if (!content && !judul.trim()) return notes;
+    return [...notes, { id: 'note-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7), title, content }];
+  };
+  const handleNoteSaveClick = () => {
+    if (!catatan.trim() && !judul.trim()) {
+      alert('Tulis judul atau isi catatan terlebih dahulu.');
+      return;
+    }
+    if (notes.length === 0) {
+      saveNote(false);
+    } else {
+      setConfirmOpen(true);
+    }
+  };
+  const deleteSelectedNote = () => {
+    if (!selectedNoteId) return;
+    if (!window.confirm('Hapus catatan ini?')) return;
+    const nextNotes = notes.filter(n => n.id !== selectedNoteId);
+    if (onSaveNotes(nextNotes, 'Catatan berhasil dihapus.')) updateDraft(null);
+  };
+
+  const submitProgress = () => {
+    const ok = onSave({ checked: true, catatan: catatan.trim(), catatanItems: getNotesWithDraft(), bonus: Number(bonus) || 0 });
+    if (ok) updateDraft(null);
+  };
+
+  const frame = (children) => (
+    <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center"
+         style={{
+           background: 'rgba(0,0,0,.5)', backdropFilter: 'blur(3px)',
+           paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 48px)',
+           paddingLeft: '12px', paddingRight: '12px',
+         }}
+         onClick={onClose}>
+      <div
+        className="w-full sm:max-w-md rounded-3xl p-5 max-h-[82vh] overflow-y-auto"
+        style={{ background: 'var(--card)', color: 'var(--text)' }}
+        onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center text-sm"
+                 style={{ background: info.color, color: '#fff' }}>{info.icon}</div>
+            <div>
+              <div className="text-base font-bold leading-tight">{amal.nama}</div>
+              <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
+                {info.label} · {fmtNum(amal.nilai, 4)} poin · {amal.periode}
+              </div>
+            </div>
+          </div>
+          <button onClick={onClose}
+                  className="w-8 h-8 rounded-full flex items-center justify-center"
+                  style={{ background: 'var(--soft)', color: 'var(--muted)' }}>✕</button>
+        </div>
+        {children}
+        {confirmOpen && (
+          <div className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+               style={{ background: 'rgba(0,0,0,.58)' }}
+               onClick={() => setConfirmOpen(false)}>
+            <div className="w-full max-w-sm rounded-2xl p-4"
+                 style={{ background: 'var(--card)', color: 'var(--text)' }}
+                 onClick={e => e.stopPropagation()}>
+              <div className="font-bold text-sm mb-1">Simpan catatan?</div>
+              <div className="text-xs mb-4" style={{ color: 'var(--muted)' }}>
+                {selectedNoteId
+                  ? 'Pilih apakah catatan ini diperbarui atau disimpan sebagai catatan terpisah.'
+                  : 'Catatan ini akan ditambahkan sebagai catatan terpisah.'}
+              </div>
+              <div className="grid gap-2">
+                {selectedNoteId && (
+                  <button onClick={() => saveNote(false)}
+                          className="w-full py-2.5 rounded-xl text-sm font-semibold"
+                          style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+                    Simpan perubahan
+                  </button>
+                )}
+                <button onClick={() => saveNote(true)}
+                        className="w-full py-2.5 rounded-xl text-sm font-semibold"
+                        style={{ background: 'var(--soft)', color: 'var(--text)' }}>
+                  Simpan sebagai catatan terpisah
+                </button>
+                <button onClick={() => setConfirmOpen(false)}
+                        className="w-full py-2 rounded-xl text-xs"
+                        style={{ color: 'var(--muted)' }}>Batal</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const notesEditor = (
+    <>
+      {notes.length > 0 && (
+        <button onClick={() => setNoteListOpen(v => !v)}
+                className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold mb-2"
+                style={{ background: 'var(--soft)', color: 'var(--accent)' }}>
+          {noteListOpen ? '▲ Sembunyikan catatan' : '📝 Daftar catatan (' + notes.length + ')'}
+        </button>
+      )}
+      {noteListOpen && (
+        <div className="rounded-xl p-2 mb-3 space-y-1" style={{ background: 'var(--soft)' }}>
+          {notes.map(note => (
+            <button key={note.id} onClick={() => updateDraft(note)}
+                    className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium"
+                    style={{
+                      background: selectedNoteId === note.id ? 'var(--accent)' : 'transparent',
+                      color: selectedNoteId === note.id ? 'var(--accent-text)' : 'var(--text)'
+                    }}>
+              {note.title || 'Tanpa judul'}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex items-center gap-2 mb-2">
+        <button onClick={() => updateDraft(null)}
+                className="px-3 py-1.5 rounded-lg text-[11px] font-semibold"
+                style={{ background: 'var(--soft)', color: 'var(--accent)' }}>
+          + Tambah catatan
+        </button>
+        {selectedNoteId && (
+          <button onClick={deleteSelectedNote}
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-semibold"
+                  style={{ background: 'var(--soft)', color: 'var(--neg)' }}>
+            Hapus
+          </button>
+        )}
+      </div>
+      <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+        Judul catatan
+      </label>
+      <input value={judul} onChange={e => setJudul(e.target.value)}
+             placeholder="Beri judul agar mudah ditemukan..."
+             maxLength={60}
+             className="w-full px-3 py-2.5 rounded-xl text-sm mb-2"
+             style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+      <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+        Catatan (opsional)
+      </label>
+      <textarea value={catatan} onChange={e => setCatatan(e.target.value)}
+                placeholder="Catatan, rencana, atau refleksi..."
+                rows={3} maxLength={500}
+                className="w-full px-3 py-2.5 rounded-xl text-sm mb-3 resize-none"
+                style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+      <button onClick={handleNoteSaveClick}
+              className="w-full py-2.5 rounded-xl text-sm font-bold mb-3 active:scale-[.98] transition"
+              style={{ background: 'var(--soft)', color: 'var(--accent)' }}>
+        {selectedNoteId ? 'Ubah' : 'Simpan'}
+      </button>
+    </>
+  );
+
+  if (step === 'edit') {
+    return frame(
+      <>
+        <div className="text-[11px] font-semibold uppercase mb-2 tracking-wide"
+             style={{ color: 'var(--accent)' }}>{dc ? 'Berhasil ditinggalkan · edit' : 'Sudah dikerjakan · edit'}</div>
+        {notesEditor}
+        <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+          Bonus Pahala (opsional)
+        </label>
+        <input type="number" value={bonus} onChange={e => setBonus(e.target.value)}
+               placeholder="0" className="w-full px-3 py-2.5 rounded-xl text-sm mb-1"
+               style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+        <div className="text-[10px] mb-3" style={{ color: 'var(--muted)' }}>
+          Positif (+) untuk bonus kualitas, negatif (−) untuk pengurang. Kosongkan untuk 0.
+        </div>
+        <div className="flex gap-2">
+          <button onClick={onUncheck} className="flex-1 py-3 rounded-xl text-sm font-semibold"
+                  style={{ background: 'var(--soft)', color: 'var(--neg)', border: '1px solid var(--neg)' }}>
+            {dc ? 'Tandai gagal' : 'Batalkan (kembalikan)'}
+          </button>
+          <button onClick={submitProgress}
+                  className="flex-1 py-3 rounded-xl text-sm font-bold"
+                  style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Simpan progres</button>
+        </div>
+      </>
+    );
+  }
+
+  if (step === 'konfirmasi') {
+    return frame(
+      <>
+        {notesEditor}
+        <div className="text-sm font-semibold text-center py-2">
+          {dc ? 'Apakah kamu berhasil meninggalkan amal ini?' : 'Apakah kamu sudah mengerjakan amal ini?'}
+        </div>
+        <div className="flex gap-2 mt-1">
+          <button onClick={() => setStep('belum')}
+                  className="flex-1 py-3 rounded-xl text-sm font-semibold"
+                  style={{ background: 'var(--soft)', color: 'var(--text)' }}>Belum</button>
+          <button onClick={() => setStep('bonus')}
+                  className="flex-1 py-3 rounded-xl text-sm font-bold"
+                  style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Iya</button>
+        </div>
+      </>
+    );
+  }
+
+  if (step === 'belum') {
+    return frame(
+      <>
+        <div className="text-sm font-semibold text-center py-2">Progres tidak dicentang.</div>
+        <div className="text-xs text-center mb-3" style={{ color: 'var(--muted)' }}>
+          Catatan tetap bisa disimpan terpisah tanpa mengubah progres amal.
+        </div>
+        <button onClick={onClose} className="w-full py-2.5 rounded-xl text-sm font-semibold"
+                style={{ background: 'var(--soft)', color: 'var(--text)' }}>Tutup</button>
+      </>
+    );
+  }
+
+  return frame(
+    <>
+      <div className="text-[11px] font-semibold uppercase mb-2 tracking-wide"
+           style={{ color: 'var(--accent)' }}>Tambahkan bonus pahala</div>
+      <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+        Bonus Pahala (opsional)
+      </label>
+      <input type="number" value={bonus} onChange={e => setBonus(e.target.value)}
+             placeholder="0" className="w-full px-3 py-2.5 rounded-xl text-sm mb-1"
+             style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+      <div className="text-[10px] mb-3" style={{ color: 'var(--muted)' }}>
+        Misal +5 karena amal istimewa, atau −5 karena kurang sempurna. Kosongkan untuk 0.
+      </div>
+      <div className="flex gap-2">
+        <button onClick={() => setStep('konfirmasi')} className="flex-1 py-3 rounded-xl text-sm font-semibold"
+                style={{ background: 'var(--soft)', color: 'var(--text)' }}>Kembali</button>
+        <button onClick={submitProgress}
+                className="flex-1 py-3 rounded-xl text-sm font-bold"
+                style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Submit</button>
+      </div>
+    </>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: FULL DATA VIEW
+   ============================================================ */
+function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onManage }) {
+  const [periodType, setPeriodType] = useState('bulan');
+  const [offset, setOffset] = useState(0);
+
+  const amalList = useMemo(() => {
+    if (mode === 'all') return allAmal;
+    return allAmal.filter(a => a.id === amalId);
+  }, [mode, amalId, allAmal]);
+  const amalObj = mode === 'single' ? allAmal.find(a => a.id === amalId) : null;
+
+  const { points, title, subtitle } = useMemo(() => {
+    const entries = computeEntries(amalList, records, simDate);
+    const deltasByDate = groupDeltasByDate(entries, toKey(simDate));
+
+    if (periodType === 'minggu') {
+      const base = new Date(simDate);
+      base.setDate(base.getDate() + offset * 7);
+      const startSun = new Date(base);
+      startSun.setDate(startSun.getDate() - startSun.getDay());
+      startSun.setHours(0,0,0,0);
+      const endSat = new Date(startSun);
+      endSat.setDate(endSat.getDate() + 6);
+
+      let cum = 0;
+      Object.keys(deltasByDate).forEach(k => { if (k < toKey(startSun)) cum += deltasByDate[k]; });
+
+      const pts = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(startSun); d.setDate(d.getDate() + i);
+        const k = toKey(d);
+        const delta = deltasByDate[k] || 0;
+        cum += delta;
+        pts.push({ date: k, cumScore: round4(cum), delta });
+      }
+      return {
+        points: pts,
+        title: 'Mingguan',
+        subtitle: formatDateShort(startSun) + ' – ' + formatDateShort(endSat) + ' ' + endSat.getFullYear(),
+      };
+    }
+
+    if (periodType === 'bulan') {
+      const monthIdx = simDate.getMonth() + offset;
+      const d0 = new Date(simDate.getFullYear(), monthIdx, 1);
+      const y = d0.getFullYear();
+      const m = d0.getMonth();
+      const daysInMonth = new Date(y, m+1, 0).getDate();
+
+      let cum = 0;
+      Object.keys(deltasByDate).forEach(k => { if (fromKey(k) < d0) cum += deltasByDate[k]; });
+
+      const pts = [];
+      for (let day = 1; day <= daysInMonth; day++) {
+        const d = new Date(y, m, day);
+        const k = toKey(d);
+        const delta = deltasByDate[k] || 0;
+        cum += delta;
+        pts.push({ date: k, cumScore: round4(cum), delta });
+      }
+      return {
+        points: pts,
+        title: 'Bulanan',
+        subtitle: ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'][m] + ' ' + y,
+      };
+    }
+
+    const y = simDate.getFullYear() + offset;
+    let cum = 0;
+    Object.keys(deltasByDate).forEach(k => { if (fromKey(k).getFullYear() < y) cum += deltasByDate[k]; });
+
+    const pts = [];
+    for (let m = 0; m < 12; m++) {
+      const daysInMonth = new Date(y, m+1, 0).getDate();
+      let monthDelta = 0;
+      for (let day = 1; day <= daysInMonth; day++) {
+        const k = toKey(new Date(y, m, day));
+        monthDelta += deltasByDate[k] || 0;
+      }
+      cum += monthDelta;
+      pts.push({
+        date: y + '-' + String(m+1).padStart(2, '0') + '-01',
+        label: BULAN_PENDEK[m],
+        cumScore: round4(cum),
+        delta: monthDelta,
+      });
+    }
+    return {
+      points: pts,
+      title: 'Tahunan',
+      subtitle: String(y),
+    };
+  }, [periodType, offset, simDate, records, amalList]);
+
+  const stats = useMemo(() => {
+    const netInPeriod = round4(points.reduce((s, p) => s + (p.delta || 0), 0));
+    const lastCum = points[points.length - 1]?.cumScore || 0;
+    const posCount = points.filter(p => (p.delta || 0) > 0).length;
+    const negCount = points.filter(p => (p.delta || 0) < 0).length;
+    return { netInPeriod, lastCum, posCount, negCount };
+  }, [points]);
+
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col"
+         style={{
+           background: 'var(--bg)', color: 'var(--text)',
+           paddingTop: 'env(safe-area-inset-top, 0px)',
+           paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+         }}>
+      <div className="flex items-center gap-3 p-4 shrink-0"
+           style={{ background: 'var(--card)', borderBottom: '1px solid var(--line)' }}>
+        <button onClick={onClose}
+                className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 active:scale-90"
+                style={{ background: 'var(--soft)', color: 'var(--text)' }}>←</button>
+        <div className="flex-1 min-w-0">
+          <div className="text-base font-bold truncate">
+            {mode === 'all' ? 'Semua Amal' : (amalObj?.nama || 'Amal')}
+          </div>
+          <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
+            {mode === 'all'
+              ? 'Kumulatif semua amal'
+              : (amalObj ? SIFAT_INFO[amalObj.sifat].label + ' · ' + fmtNum(amalObj.nilai, 4) + ' poin · ' + amalObj.periode : '')}
+          </div>
+        </div>
+      </div>
+
+      <div className="p-3 shrink-0"
+           style={{ background: 'var(--card)', borderBottom: '1px solid var(--line)' }}>
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl" style={{ background: 'var(--soft)' }}>
+          {[['minggu','Mingguan'],['bulan','Bulanan'],['tahun','Tahunan']].map(([k, l]) => (
+            <button key={k} onClick={() => { setPeriodType(k); setOffset(0); }}
+                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{
+                      background: periodType === k ? 'var(--accent)' : 'transparent',
+                      color: periodType === k ? 'var(--accent-text)' : 'var(--text)',
+                    }}>{l}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between p-3 shrink-0"
+           style={{ background: 'var(--card)', borderBottom: '1px solid var(--line)' }}>
+        <button onClick={() => setOffset(o => o - 1)}
+                className="w-10 h-10 rounded-full flex items-center justify-center active:scale-90"
+                style={{ background: 'var(--soft)', color: 'var(--text)' }}>◀</button>
+        <div className="flex-1 text-center px-2">
+          <div className="text-[10px] uppercase font-semibold tracking-wide" style={{ color: 'var(--muted)' }}>{title}</div>
+          <div className="text-sm font-bold truncate">{subtitle}</div>
+          {offset !== 0 && (
+            <div className="text-[10px] font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+              {offset > 0 ? '+' + offset + ' ke depan' : offset + ' ke belakang'}
+            </div>
+          )}
+        </div>
+        <button onClick={() => setOffset(o => o + 1)}
+                className="w-10 h-10 rounded-full flex items-center justify-center active:scale-90"
+                style={{ background: 'var(--soft)', color: 'var(--text)' }}>▶</button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="rounded-3xl p-4" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+          <ArahChart data={points} height={220} />
+          <div className="grid grid-cols-2 gap-2 mt-4">
+            <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+              <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Perubahan Periode</div>
+              <div className="text-lg font-bold"
+                   style={{ color: stats.netInPeriod > 0 ? 'var(--pos)' : stats.netInPeriod < 0 ? 'var(--neg)' : 'var(--muted)' }}>
+                {(stats.netInPeriod >= 0 ? '+' : '') + fmtNum(stats.netInPeriod)}
+              </div>
+            </div>
+            <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+              <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Kumulatif Akhir</div>
+              <div className="text-lg font-bold">{(stats.lastCum >= 0 ? '+' : '') + fmtNum(stats.lastCum)}</div>
+            </div>
+            <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+              <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Positif</div>
+              <div className="text-lg font-bold" style={{ color: 'var(--pos)' }}>{stats.posCount}x</div>
+            </div>
+            <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+              <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Negatif</div>
+              <div className="text-lg font-bold" style={{ color: 'var(--neg)' }}>{stats.negCount}x</div>
+            </div>
+          </div>
+        </div>
+        <CalendarSection mode={mode} amalList={amalList} records={records} simDate={simDate} onManage={onManage} />
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: ACCORDION AMAL (yang belum dikerjakan)
+   ============================================================ */
+function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData, onOpenFull, isDone = false }) {
+  const a = item.amal;
+  const info = SIFAT_INFO[a.sifat];
+  const isForbidden = a.sifat === 'makruh' || a.sifat === 'haram';
+  const dc = !!a.defaultChecked;
+  const checkLabel = isDone
+    ? 'Edit progres amal'
+    : dc ? 'Tandai berhasil ditinggalkan' : (isForbidden ? 'Saya melanggar' : 'Saya mengerjakan');
+  const record = item.record || {};
+  const hasCatatan = !!(
+    (record.catatan && record.catatan.trim()) ||
+    (Array.isArray(record.catatanItems) && record.catatanItems.length > 0)
+  );
+  const currentDelta = computeScore(a.sifat, a.nilai, isDone, isDone ? (record.bonus || 0) : 0, dc);
+
+  return (
+    <div className="rounded-2xl overflow-hidden mb-2"
+         style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+      <div className="flex items-center gap-2 p-3">
+        <button
+          onClick={e => { e.stopPropagation(); onClickAmal(); }}
+          className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 active:scale-90 transition font-bold text-base"
+          style={{
+            background: isDone ? 'var(--pos)' : 'var(--soft)',
+            color: isDone ? '#fff' : 'var(--muted)',
+            border: isDone ? 'none' : '2px dashed var(--line)',
+          }}
+          title={checkLabel}>
+          {isDone ? '✓' : ''}
+        </button>
+
+        <button
+          onClick={() => onToggleExpand(a.id)}
+          className="flex-1 min-w-0 text-left active:opacity-60 transition">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-sm font-semibold">{a.nama}</span>
+            <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase"
+                  style={{ background: info.color + '22', color: info.color }}>{info.label}</span>
+            <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase"
+                  style={{ background: 'var(--soft)', color: 'var(--muted)' }}>{a.periode}</span>
+            {hasCatatan && (
+              <span className="text-[10px]" style={{ color: 'var(--accent)' }} title="Ada catatan">📝</span>
+            )}
+          </div>
+          <div className="text-[10px] mt-0.5 flex items-center gap-2" style={{ color: 'var(--muted)' }}>
+            <span>{isDone ? (dc ? 'Berhasil ditinggalkan' : 'Sudah selesai') : (dc ? 'Gagal ditinggalkan' : checkLabel)}</span>
+            <span>·</span>
+            <span>{fmtNum(a.nilai, 4)} poin</span>
+          </div>
+          <div className="text-[10px] mt-0.5 font-semibold"
+               style={{ color: (item.consistency || 0) > 0 ? 'var(--pos)' : 'var(--muted)' }}>
+            {'Konsistensi: ' + (item.consistency || 0) + ' ' + (SATUAN_PERIODE[a.periode] || 'periode')}
+          </div>
+        </button>
+
+        <div className="text-sm font-bold shrink-0 mr-1"
+             style={{ color: currentDelta >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+          {(currentDelta > 0 ? '+' : '') + fmtNum(currentDelta)}
+        </div>
+        <div className="w-5 flex items-center justify-center shrink-0 transition-transform"
+             style={{ transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)', color: 'var(--muted)', fontSize: 10 }}>
+          ▼
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="px-3 pb-3 pt-3" style={{ borderTop: '1px solid var(--line)' }}>
+          <div className="text-[10px] font-semibold uppercase mb-1 tracking-wide"
+               style={{ color: 'var(--muted)' }}>30 hari terakhir</div>
+          <ArahChart data={chartData} height={140} />
+          <button
+            onClick={e => { e.stopPropagation(); onOpenFull(); }}
+            className="w-full mt-2 py-2 rounded-xl text-xs font-semibold active:scale-95 transition"
+            style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+            📊 Lihat Semua Data
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: ACCORDION DONE (amal yang sudah dikerjakan)
+   ============================================================ */
+function DoneAccordion({ title, tone, items, expandedAmals, onToggleExpand, chartDataByAmal, onEdit, onOpenFull }) {
+  const [open, setOpen] = useState(true);
+  if (items.length === 0) return null;
+
+  return (
+    <div className="rounded-2xl overflow-hidden mb-2"
+         style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+      <button
+        onClick={() => setOpen(o => !o)}
+        className="w-full flex items-center justify-between px-3 py-2.5 active:opacity-70 transition">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold uppercase tracking-wide" style={{ color: tone === 'fail' ? 'var(--neg)' : 'var(--pos)' }}>
+            {tone === 'fail' ? '✗' : '✓'} {title}
+          </span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold"
+                style={{ background: tone === 'fail' ? 'var(--neg)' : 'var(--pos)', color: '#fff' }}>{items.length}</span>
+        </div>
+        <span className="text-[10px]" style={{ color: 'var(--muted)' }}>{open ? '▲' : '▼'}</span>
+      </button>
+
+      {open && (
+        <div className="px-2 pb-2 pt-2" style={{ borderTop: '1px solid var(--line)' }}>
+          {items.map(item => (
+            <AmalAccordion
+              key={item.amal.id}
+              item={item}
+              isDone={!!item.checked}
+              expanded={!!expandedAmals[item.amal.id]}
+              onToggleExpand={onToggleExpand}
+              onClickAmal={() => onEdit(item.amal, item.periodeKey)}
+              chartData={chartDataByAmal[item.amal.id] || []}
+              onOpenFull={() => onOpenFull({ mode: 'single', amalId: item.amal.id })}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: KARTU SKOR KUMULATIF
+   ============================================================ */
+function KartuKumulatif({ summary, chartData, onOpenFull }) {
+  return (
+    <div className="rounded-3xl p-5 mb-4"
+         style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+      <div className="flex items-start justify-between gap-3 mb-4">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-wide"
+               style={{ color: 'var(--muted)' }}>Skor Kumulatif</div>
+          <div className="text-4xl font-bold leading-none mt-1"
+               style={{ color: summary.cumScore >= 0 ? 'var(--pos)' : 'var(--neg)' }}>
+            {(summary.cumScore >= 0 ? '+' : '') + fmtNum(summary.cumScore)}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[11px] font-semibold uppercase tracking-wide"
+               style={{ color: 'var(--muted)' }}>Hari Ini</div>
+          <div className="text-2xl font-bold leading-none mt-1"
+               style={{
+                 color: summary.deltaToday > 0 ? 'var(--pos)'
+                        : summary.deltaToday < 0 ? 'var(--neg)' : 'var(--muted)',
+               }}>
+            {(summary.deltaToday >= 0 ? '+' : '') + fmtNum(summary.deltaToday)}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 mb-4">
+        <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+          <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Streak Positif</div>
+          <div className="text-lg font-bold" style={{ color: 'var(--pos)' }}>{summary.streak} hari</div>
+        </div>
+        <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
+          <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Gap Negatif</div>
+          <div className="text-lg font-bold"
+               style={{ color: summary.gap > 0 ? 'var(--neg)' : 'var(--muted)' }}>
+            {summary.gap} hari
+          </div>
+        </div>
+      </div>
+
+      <div className="text-[10px] font-semibold uppercase mb-1 tracking-wide"
+           style={{ color: 'var(--muted)' }}>
+        Arah 30 Hari · Semua Amal
+      </div>
+      <ArahChart data={chartData} height={160} />
+
+      <button
+        onClick={onOpenFull}
+        className="w-full mt-3 py-2.5 rounded-xl text-xs font-semibold active:scale-95 transition"
+        style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+        📊 Lihat Semua Data Kumulatif
+      </button>
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: SIDEBAR
+   ============================================================ */
+function Sidebar({
+  open, onClose, onAddAmal, tab, setTab, theme, setTheme,
+  onPrevDay, onToday, onNextDay, simIsToday,
+}) {
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-40 transition-opacity"
+        style={{
+          background: 'rgba(0,0,0,.45)',
+          opacity: open ? 1 : 0,
+          pointerEvents: open ? 'auto' : 'none',
+          backdropFilter: 'blur(2px)',
+        }}
+        onClick={onClose}
+      />
+
+      <aside
+        className="fixed top-0 left-0 h-full z-50 transition-transform overflow-y-auto"
+        style={{
+          width: 280, maxWidth: '85vw',
+          background: 'var(--card)',
+          borderRight: '1px solid var(--line)',
+          transform: open ? 'translateX(0)' : 'translateX(-100%)',
+          paddingTop: 'env(safe-area-inset-top, 0px)',
+          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        }}>
+        <div style={{ padding: '20px 16px' }}>
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <div className="text-xl font-bold">Kompas</div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>Pemantau Arah Hidup</div>
+            </div>
+            <button onClick={onClose}
+                    className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
+                    style={{ background: 'var(--soft)', color: 'var(--muted)' }}>✕</button>
+          </div>
+
+          <button
+            onClick={onAddAmal}
+            className="w-full py-3 rounded-xl text-sm font-bold active:scale-[.98] transition mb-4 flex items-center justify-center gap-2"
+            style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+            <span className="text-base">+</span> Tambah Amal
+          </button>
+
+          <h3 className="text-[11px] font-bold uppercase mb-2 px-1" style={{ color: 'var(--muted)' }}>Navigasi</h3>
+          <SidebarItem icon="🧭" label="Beranda"
+                       onClick={() => { setTab('beranda'); onClose(); }}
+                       active={tab === 'beranda'} />
+          <SidebarItem icon="📅" label="Kalender"
+                       onClick={() => { setTab('kalender'); onClose(); }}
+                       active={tab === 'kalender'} />
+          <SidebarItem icon="📋" label="Kelola Amal"
+                       onClick={() => { setTab('kelola'); onClose(); }}
+                       active={tab === 'kelola'} />
+
+          <h3 className="text-[11px] font-bold uppercase mb-2 mt-5 px-1" style={{ color: 'var(--muted)' }}>Simulasi</h3>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button onClick={onPrevDay}
+                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{ background: 'var(--soft)', color: 'var(--text)' }}>◀ Mundur</button>
+            <button onClick={onToday}
+                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{
+                      background: simIsToday ? 'var(--soft)' : 'var(--accent)',
+                      color: simIsToday ? 'var(--text)' : 'var(--accent-text)',
+                    }}>Hari ini</button>
+            <button onClick={onNextDay}
+                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{ background: 'var(--soft)', color: 'var(--text)' }}>Maju ▶</button>
+          </div>
+
+          <h3 className="text-[11px] font-bold uppercase mb-2 mt-5 px-1" style={{ color: 'var(--muted)' }}>Tampilan</h3>
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl" style={{ background: 'var(--soft)' }}>
+            {[['auto','Auto'],['light','Terang'],['dark','Gelap']].map(([k, l]) => (
+              <button key={k} onClick={() => setTheme(k)}
+                      className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                      style={{
+                        background: theme === k ? 'var(--accent)' : 'transparent',
+                        color: theme === k ? 'var(--accent-text)' : 'var(--text)',
+                      }}>{l}</button>
+            ))}
+          </div>
+
+          <div className="mt-8 pt-4 text-center text-[11px]"
+               style={{ color: 'var(--muted)', lineHeight: 1.5 }}>
+            <div className="font-semibold">Kompas v0.4</div>
+            <div className="mt-0.5">Data tersimpan di browser Anda</div>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: HEADER
+   ============================================================ */
+function Header({ tab, simDate, simIsToday, onOpenMenu, onPrevDay, onToday, onNextDay }) {
+  const [hari, tanggal] = formatDateFull(simDate).split(', ');
+  return (
+    <div className="mb-4">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <button onClick={onOpenMenu}
+                  className="w-11 h-11 rounded-full flex items-center justify-center active:scale-90 shrink-0"
+                  style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}>☰</button>
+          <div className="min-w-0">
+            <div className="text-xl font-bold leading-tight">
+              {tab === 'beranda' ? 'Beranda' : tab === 'kalender' ? 'Kalender' : 'Kelola Amal'}
+            </div>
+            <div className="text-[11px]" style={{ color: 'var(--muted)' }}>Kompas · Arah Hidup</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button onClick={onPrevDay}
+                  className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
+                  style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
+                  title="Mundur 1 hari">◀</button>
+          <button onClick={onToday}
+                  className="px-2.5 h-9 rounded-full flex flex-col items-center justify-center active:scale-95"
+                  style={{
+                    background: simIsToday ? 'var(--card)' : 'var(--accent)',
+                    border: simIsToday ? '1px solid var(--line)' : 'none',
+                    color: simIsToday ? 'var(--text)' : 'var(--accent-text)',
+                    minWidth: 110,
+                  }}
+                  title={simIsToday ? 'Hari ini' : 'Kembali ke hari ini'}>
+            <div className="text-[10px] font-semibold leading-tight">{hari}</div>
+            <div className="text-[11px] font-bold leading-tight">{tanggal}</div>
+          </button>
+          <button onClick={onNextDay}
+                  className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
+                  style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
+                  title="Maju 1 hari">▶</button>
+        </div>
+      </div>
+      {!simIsToday && (
+        <div className="text-center text-[11px] font-semibold py-1.5 rounded-xl"
+             style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+          🧪 Mode Simulasi · simulasi hari ke-{simDate.getDate()} · ketuk tanggal untuk reset
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: TAB BERANDA
+   ============================================================ */
+function TabBeranda({
+  checklist, amal, records, summary, cumulativeChartData, chartDataByAmal,
+  expandedAmals, onToggleExpand, onClickAmal, onEditDone, onOpenFull,
+}) {
+  const nonDc = checklist.filter(i => !i.amal.defaultChecked);
+  const pending = nonDc.filter(i => !i.checked);
+  const doneHarian = nonDc.filter(i => i.checked && i.amal.periode === 'harian');
+  const doneMingguan = nonDc.filter(i => i.checked && i.amal.periode === 'mingguan');
+  const doneBulanan = nonDc.filter(i => i.checked && i.amal.periode === 'bulanan');
+  const doneTahunan = nonDc.filter(i => i.checked && i.amal.periode === 'tahunan');
+  const dcOk = checklist.filter(i => i.amal.defaultChecked && i.checked);
+  const dcFail = checklist.filter(i => i.amal.defaultChecked && !i.checked);
+  const hasAnyDone = doneHarian.length + doneMingguan.length + doneBulanan.length + doneTahunan.length > 0;
+
+  return (
+    <div>
+      {/* 1. KARTU SKOR KUMULATIF — di atas, di bawah header */}
+      <KartuKumulatif
+        summary={summary}
+        chartData={cumulativeChartData}
+        onOpenFull={() => onOpenFull({ mode: 'all' })}
+      />
+
+      {/* 2. DAFTAR AMAL BELUM DIKERJAKAN */}
+      {checklist.length === 0 ? (
+        <div className="rounded-2xl p-6 text-center text-sm leading-relaxed mb-4"
+             style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--muted)' }}>
+          <div className="text-3xl mb-2">🧭</div>
+          <div className="font-semibold mb-1" style={{ color: 'var(--text)' }}>Belum ada amal</div>
+          <div>Buka sidebar → "Tambah Amal" untuk mendaftarkan amal pertama Anda.</div>
+        </div>
+      ) : nonDc.length === 0 ? null : pending.length === 0 ? (
+        <div className="rounded-2xl p-4 text-center text-sm mb-4"
+             style={{ background: 'var(--soft)', color: 'var(--pos)' }}>
+          ✓ Semua amal periode ini sudah dikerjakan. Kerja bagus!
+        </div>
+      ) : (
+        <div>
+          {pending.map(item => (
+            <AmalAccordion
+              key={item.amal.id}
+              item={item}
+              expanded={!!expandedAmals[item.amal.id]}
+              onToggleExpand={onToggleExpand}
+              onClickAmal={() => onClickAmal(item.amal, item.periodeKey)}
+              chartData={chartDataByAmal[item.amal.id] || []}
+              onOpenFull={() => onOpenFull({ mode: 'single', amalId: item.amal.id })}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* 3. DIVIDER — pembatas antara daftar tugas dan data layer */}
+      {hasAnyDone && (
+        <hr style={{
+          border: 'none',
+          borderTop: '2px dashed var(--line)',
+          margin: '20px 0 16px',
+        }} />
+      )}
+
+      {/* 4. ACCORDION AMAL YANG SUDAH DIKERJAKAN (per periode) */}
+      {hasAnyDone && (
+        <div>
+          <div className="text-[11px] font-bold uppercase mb-2 px-1 tracking-wide"
+               style={{ color: 'var(--muted)' }}>
+            Sudah Dikerjakan
+          </div>
+          <DoneAccordion title="Harian" items={doneHarian} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Mingguan" items={doneMingguan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Bulanan" items={doneBulanan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Tahunan" items={doneTahunan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+        </div>
+      )}
+
+      {dcOk.length + dcFail.length > 0 && (
+        <div>
+          <hr style={{ border: 'none', borderTop: '2px solid var(--line)', margin: '24px 0 16px' }} />
+          <div className="text-[11px] font-bold uppercase mb-2 px-1 tracking-wide" style={{ color: 'var(--muted)' }}>
+            Amal Tercentang Default
+          </div>
+          <DoneAccordion title="Berhasil Ditinggalkan" items={dcOk} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Gagal Ditinggalkan" tone="fail" items={dcFail} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+        </div>
+      )}
+
+      {amal.length === 0 && (
+        <div className="rounded-2xl p-4 text-center text-xs leading-relaxed mb-4 mt-4"
+             style={{ background: 'var(--soft)', color: 'var(--muted)' }}>
+          Tip: gunakan tombol ◀ ▶ di header untuk simulasi hari maju/mundur dan melihat perilaku sistem.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   KOMPONEN: TAB KELOLA
+   ============================================================ */
+function TabKelola({ amal, onAdd, onEdit, onDelete }) {
+  return (
+    <div>
+      <div className="rounded-3xl p-4 mb-4"
+           style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+        <div className="flex items-center justify-between px-1 pb-2">
+          <div className="text-sm font-bold">Daftar Amal</div>
+          <button onClick={onAdd}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold active:scale-95 transition"
+                  style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
+            + Tambah
+          </button>
+        </div>
+
+        {amal.length === 0 ? (
+          <div className="text-sm px-1 py-6 text-center" style={{ color: 'var(--muted)' }}>
+            Belum ada amal. Ketuk "+ Tambah" untuk mendaftarkan amal pertama Anda.
+          </div>
+        ) : (
+          <div className="space-y-2 mt-1">
+            {amal.map(a => {
+              const info = SIFAT_INFO[a.sifat];
+              return (
+                <div key={a.id} className="flex items-start gap-2 p-3 rounded-xl"
+                     style={{ background: 'var(--soft)' }}>
+                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 text-base"
+                       style={{ background: info.color, color: '#fff' }}>{info.icon}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold truncate">{a.nama}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase"
+                            style={{ background: info.color + '22', color: info.color }}>{info.label}</span>
+                      <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
+                        {a.periode + ' · ' + fmtNum(a.nilai, 4) + ' poin'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1 shrink-0">
+                    <button onClick={() => onEdit(a)}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-xs active:scale-90"
+                            style={{ background: 'var(--card)', color: 'var(--accent)' }}
+                            title="Edit">✎</button>
+                    <button onClick={() => onDelete(a.id)}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-xs active:scale-90"
+                            style={{ background: 'var(--card)', color: 'var(--neg)' }}
+                            title="Hapus">🗑</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-2xl p-4 text-xs leading-relaxed"
+           style={{ background: 'var(--soft)', color: 'var(--muted)' }}>
+        <div className="font-bold mb-1.5" style={{ color: 'var(--text)' }}>ℹ️ Rumus Skor</div>
+        <div className="mb-1">· Wajib: dikerjakan +N, ditinggal −N.</div>
+        <div className="mb-1">· Sunah: dikerjakan +N, ditinggal 0.</div>
+        <div className="mb-1">· Makruh: dikerjakan 0, ditinggal +N.</div>
+        <div className="mb-1">· Haram: dikerjakan −N, ditinggal +N.</div>
+        <div className="mt-2 pt-2" style={{ borderTop: '1px solid var(--line)' }}>
+          Bonus pahala hanya dihitung saat amal ditandai selesai.
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   APP
+   ============================================================ */
+function App() {
+  const [tab, setTab] = useState('beranda');
+  const [amal, setAmal] = useState(() => loadLS(LS_AMAL, []));
+
+  // records: { [amalId]: { [periodeKey]: { checked, catatan, bonus, tanggalCheck, tanggalUpdate } } }
+  const [records, setRecords] = useState(() => {
+    const raw = loadLS(LS_RECORDS, null);
+    if (raw) return raw;
+    // migrate dari format lama
+    const old = loadLS(LS_CHECKS_OLD, {});
+    const migrated = {};
+    Object.keys(old).forEach(id => {
+      migrated[id] = {};
+      Object.keys(old[id]).forEach(pk => {
+        migrated[id][pk] = { checked: true, catatan: '', bonus: 0, tanggalCheck: old[id][pk]?.tanggalCheck || '' };
+      });
+    });
+    return migrated;
+  });
+
+  const [showForm, setShowForm] = useState(false);
+  const [editingAmal, setEditingAmal] = useState(null);
+  const [theme, setTheme] = useState(() => loadLS(LS_THEME, 'auto'));
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [dayOffset, setDayOffset] = useState(0);
+  const [expandedAmals, setExpandedAmals] = useState({});
+  const [fullView, setFullView] = useState(null);
+  const [popupTarget, setPopupTarget] = useState(null); // { amal, periodeKey }
+  const [realNow, setRealNow] = useState(new Date());
+
+  useEffect(() => {
+    const iv = setInterval(() => setRealNow(new Date()), 60000);
+    return () => clearInterval(iv);
+  }, []);
+
+  const simDate = useMemo(() => {
+    const d = new Date(realNow);
+    d.setDate(d.getDate() + dayOffset);
+    return d;
+  }, [realNow, dayOffset]);
+
+  useEffect(() => { saveLS(LS_AMAL, amal); }, [amal]);
+  useEffect(() => { saveLS(LS_RECORDS, records); }, [records]);
+
+  useEffect(() => {
+    if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', theme);
+    saveLS(LS_THEME, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    document.body.style.overflow = (sidebarOpen || showForm || fullView || popupTarget) ? 'hidden' : '';
+    return () => { document.body.style.overflow = ''; };
+  }, [sidebarOpen, showForm, fullView, popupTarget]);
+
+  const checklist = useMemo(() => {
+    const items = [];
+    amal.filter(a => a.active !== false).forEach(a => {
+      const pk = getCurrentPeriodKey(a, simDate);
+      const deadline = getDeadlineDate(a, pk);
+      const record = records[a.id]?.[pk];
+      items.push({
+        amal: a,
+        periodeKey: pk,
+        deadline,
+        record,
+        checked: effChecked(a, record),
+        consistency: computeConsistency(a, records, simDate),
+      });
+    });
+    return items;
+  }, [amal, records, simDate]);
+
+  const summary = useMemo(() => {
+    const entries = computeEntries(amal, records, simDate);
+    const deltasByDate = groupDeltasByDate(entries, toKey(simDate));
+    const simKey = toKey(simDate);
+    const deltaToday = deltasByDate[simKey] || 0;
+    const cumScore = round4(Object.values(deltasByDate).reduce((s, v) => s + v, 0));
+
+    let streak = 0;
+    for (let i = 0; i < 400; i++) {
+      const d = new Date(simDate); d.setDate(d.getDate() - i);
+      const delta = deltasByDate[toKey(d)] || 0;
+      if (i === 0) { if (delta > 0) streak++; continue; }
+      if (delta > 0) streak++; else break;
+    }
+    let gap = 0;
+    for (let i = 0; i < 400; i++) {
+      const d = new Date(simDate); d.setDate(d.getDate() - i);
+      const delta = deltasByDate[toKey(d)] || 0;
+      if (delta < 0) gap++;
+      else if (i === 0) continue;
+      else break;
+    }
+    return { deltaToday, cumScore, streak, gap };
+  }, [amal, records, simDate]);
+
+  const chartDataByAmal = useMemo(() => {
+    const start = new Date(simDate);
+    start.setDate(start.getDate() - 29);
+    start.setHours(0,0,0,0);
+    const startKey = toKey(start);
+    const simKey = toKey(simDate);
+
+    const result = {};
+    amal.forEach(a => {
+      const entries = computeEntries([a], records, simDate);
+      const deltasByDate = groupDeltasByDate(entries, simKey);
+      let cum = 0;
+      Object.keys(deltasByDate).forEach(k => { if (k < startKey) cum += deltasByDate[k]; });
+      const pts = [];
+      for (let d = new Date(start); d <= simDate; d.setDate(d.getDate() + 1)) {
+        const k = toKey(d);
+        cum += deltasByDate[k] || 0;
+        pts.push({ date: k, cumScore: round4(cum) });
+      }
+      result[a.id] = pts;
+    });
+    return result;
+  }, [amal, records, simDate]);
+
+  const cumulativeChartData = useMemo(() => {
+    const start = new Date(simDate);
+    start.setDate(start.getDate() - 29);
+    start.setHours(0,0,0,0);
+    const startKey = toKey(start);
+    const simKey = toKey(simDate);
+
+    const entries = computeEntries(amal, records, simDate);
+    const deltasByDate = groupDeltasByDate(entries, simKey);
+    let cum = 0;
+    Object.keys(deltasByDate).forEach(k => { if (k < startKey) cum += deltasByDate[k]; });
+    const pts = [];
+    for (let d = new Date(start); d <= simDate; d.setDate(d.getDate() + 1)) {
+      const k = toKey(d);
+      cum += deltasByDate[k] || 0;
+      pts.push({ date: k, cumScore: round4(cum) });
+    }
+    return pts;
+  }, [amal, records, simDate]);
+
+  const commitRecords = (next, okMsg, failMsg) => {
+    try {
+      localStorage.setItem(LS_RECORDS, JSON.stringify(next));
+      setRecords(next);
+      alert(okMsg);
+      return true;
+    } catch (err) {
+      alert(failMsg + ': ' + (err && err.message ? err.message : err));
+      return false;
+    }
+  };
+
+  const handleSaveRecord = (amalId, periodeKey, data) => {
+    const next = JSON.parse(JSON.stringify(records));
+    if (!next[amalId]) next[amalId] = {};
+    const existing = next[amalId][periodeKey] || {};
+    next[amalId][periodeKey] = {
+      ...existing,
+      ...data,
+      tanggalCheck: data.checked ? (existing.tanggalCheck || toKey(new Date())) : existing.tanggalCheck,
+      tanggalUpdate: toKey(new Date()),
+    };
+    return commitRecords(next, 'Progres dan catatan berhasil disimpan.', 'Gagal menyimpan progres');
+  };
+
+  const handleSaveNotes = (amalId, periodeKey, catatanItems, okMsg) => {
+    const amalObj = amal.find(a => a.id === amalId);
+    const next = JSON.parse(JSON.stringify(records));
+    if (!next[amalId]) next[amalId] = {};
+    const existing = next[amalId][periodeKey] || {};
+    next[amalId][periodeKey] = {
+      ...existing,
+      checked: typeof existing.checked === 'boolean' ? existing.checked : !!amalObj?.defaultChecked,
+      catatanItems,
+      // Pertahankan field lama agar kompatibel dengan tampilan/versi sebelumnya.
+      catatan: catatanItems[0]?.content || '',
+      tanggalUpdate: toKey(new Date()),
+    };
+    return commitRecords(next, okMsg || 'Catatan berhasil disimpan.', 'Gagal menyimpan catatan');
+  };
+
+  const handleUncheck = (amalId, periodeKey) => {
+    const next = JSON.parse(JSON.stringify(records));
+    if (!next[amalId]) next[amalId] = {};
+    next[amalId][periodeKey] = {
+      ...(next[amalId][periodeKey] || {}),
+      checked: false,
+      bonus: 0,
+      tanggalUpdate: toKey(new Date()),
+    };
+    return commitRecords(next, 'Progres berhasil dibatalkan.', 'Gagal membatalkan progres');
+  };
+
+  const toggleExpand = (id) => setExpandedAmals(prev => ({ ...prev, [id]: !prev[id] }));
+
+  const openPopup = (amalObj, periodeKey) => setPopupTarget({ amal: amalObj, periodeKey });
+
+  const handleSaveAmal = (data) => {
+    if (editingAmal) {
+      setAmal(prev => prev.map(a => a.id === editingAmal.id ? { ...a, ...data } : a));
+    } else {
+      const newAmal = {
+        id: 'amal_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        ...data,
+        createdAt: new Date().toISOString(),
+        active: true,
+      };
+      setAmal(prev => [...prev, newAmal]);
+    }
+    setShowForm(false);
+    setEditingAmal(null);
+  };
+
+  const handleDeleteAmal = (id) => {
+    if (!confirm('Hapus amal ini? Skor historis akan hilang.')) return;
+    setAmal(prev => prev.filter(a => a.id !== id));
+    setRecords(prev => { const n = { ...prev }; delete n[id]; return n; });
+  };
+
+  const openAddForm = () => { setEditingAmal(null); setShowForm(true); setSidebarOpen(false); };
+  const simIsToday = dayOffset === 0;
+
+  return (
+    <>
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onAddAmal={openAddForm}
+        tab={tab}
+        setTab={setTab}
+        theme={theme}
+        setTheme={setTheme}
+        onPrevDay={() => setDayOffset(o => o - 1)}
+        onToday={() => setDayOffset(0)}
+        onNextDay={() => setDayOffset(o => o + 1)}
+        simIsToday={simIsToday}
+      />
+
+      <div className="mx-auto max-w-md min-h-screen px-4 pt-5 pb-8">
+        <Header
+          tab={tab}
+          simDate={simDate}
+          simIsToday={simIsToday}
+          onOpenMenu={() => setSidebarOpen(true)}
+          onPrevDay={() => setDayOffset(o => o - 1)}
+          onToday={() => setDayOffset(0)}
+          onNextDay={() => setDayOffset(o => o + 1)}
+        />
+
+        {tab === 'beranda' ? (
+          <TabBeranda
+            checklist={checklist}
+            amal={amal}
+            records={records}
+            summary={summary}
+            cumulativeChartData={cumulativeChartData}
+            chartDataByAmal={chartDataByAmal}
+            expandedAmals={expandedAmals}
+            onToggleExpand={toggleExpand}
+            onClickAmal={openPopup}
+            onEditDone={openPopup}
+            onOpenFull={setFullView}
+          />
+        ) : tab === 'kalender' ? (
+          <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} />
+        ) : (
+          <TabKelola
+            amal={amal}
+            onAdd={openAddForm}
+            onEdit={(a) => { setEditingAmal(a); setShowForm(true); }}
+            onDelete={handleDeleteAmal}
+          />
+        )}
+      </div>
+
+      {showForm && (
+        <AmalForm
+          initial={editingAmal}
+          onSave={handleSaveAmal}
+          onCancel={() => { setShowForm(false); setEditingAmal(null); }}
+        />
+      )}
+
+      {popupTarget && (
+        <AmalPopup
+          amal={popupTarget.amal}
+          periodeKey={popupTarget.periodeKey}
+          record={records[popupTarget.amal.id]?.[popupTarget.periodeKey]}
+          onSave={(data) => handleSaveRecord(popupTarget.amal.id, popupTarget.periodeKey, data)}
+          onSaveNotes={(items, msg) => handleSaveNotes(popupTarget.amal.id, popupTarget.periodeKey, items, msg)}
+          onUncheck={() => handleUncheck(popupTarget.amal.id, popupTarget.periodeKey)}
+          onClose={() => setPopupTarget(null)}
+        />
+      )}
+
+      {fullView && (
+        <FullDataView
+          mode={fullView.mode}
+          amalId={fullView.amalId}
+          allAmal={amal}
+          records={records}
+          simDate={simDate}
+          onManage={openPopup}
+          onClose={() => setFullView(null)}
+        />
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

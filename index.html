@@ -1177,6 +1177,7 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
   const dc = !!amal.defaultChecked;
   const [step, setStep] = useState(isDone ? 'edit' : 'konfirmasi');
   useEffect(() => { setStep(isDone ? 'edit' : 'konfirmasi'); }, [isDone]);
+  const [bonusOpen, setBonusOpen] = useState(false);
   const legacyNotes = record?.catatan?.trim()
     ? [{ id: 'legacy-' + amal.id + '-' + periodeKey, title: 'Catatan lama', content: record.catatan }]
     : [];
@@ -1189,7 +1190,6 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
   const [catatan, setCatatan] = useState(notes.length === 1 ? notes[0].content : '');
   const [judul, setJudul] = useState(notes.length === 1 ? notes[0].title : '');
   const [bonus, setBonus] = useState(record?.bonus ? String(record.bonus) : '');
-  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const info = SIFAT_INFO[amal.sifat];
   const updateDraft = (note) => {
@@ -1198,18 +1198,17 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
     setJudul(note?.title || '');
     setNoteListOpen(false);
   };
-  const saveNote = (asNew = false) => {
+  const saveNote = () => {
     const content = catatan.trim();
     const title = judul.trim() || (content ? content.split('\n')[0].slice(0, 36) : 'Catatan tanpa judul');
     let nextNotes;
-    if (selectedNoteId && !asNew) {
+    if (selectedNoteId) {
       nextNotes = notes.map(n => n.id === selectedNoteId ? { ...n, title, content } : n);
     } else {
       nextNotes = [...notes, { id: 'note-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7), title, content }];
     }
     if (onSaveNotes(nextNotes, 'Catatan berhasil disimpan.')) {
-      setConfirmOpen(false);
-      if (asNew || !selectedNoteId) updateDraft(null);
+      if (!selectedNoteId) updateDraft(null);
     }
   };
   const getNotesWithDraft = () => {
@@ -1227,11 +1226,7 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
       alert('Tulis judul atau isi catatan terlebih dahulu.');
       return;
     }
-    if (notes.length === 0) {
-      saveNote(false);
-    } else {
-      setConfirmOpen(true);
-    }
+    saveNote();
   };
   const deleteSelectedNote = () => {
     if (!selectedNoteId) return;
@@ -1241,8 +1236,13 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
   };
 
   const submitProgress = () => {
-    const ok = onSave({ checked: true, catatan: catatan.trim(), catatanItems: getNotesWithDraft(), bonus: Number(bonus) || 0 });
-    if (ok) updateDraft(null);
+    const data = { checked: true, catatan: catatan.trim(), catatanItems: getNotesWithDraft() };
+    if (String(bonus).trim() !== '') data.bonus = Number(bonus) || 0;
+    const ok = onSave(data, isDone ? 'Progres berhasil diperbarui.' : 'Progres berhasil dicentang.');
+    if (ok) onClose();
+  };
+  const uncheckProgress = () => {
+    if (onUncheck()) onClose();
   };
 
   const frame = (children) => (
@@ -1273,35 +1273,30 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
                   style={{ background: 'var(--soft)', color: 'var(--muted)' }}>✕</button>
         </div>
         {children}
-        {confirmOpen && (
+        {bonusOpen && step === 'konfirmasi' && (
           <div className="fixed inset-0 z-[80] flex items-center justify-center p-4"
                style={{ background: 'rgba(0,0,0,.58)' }}
-               onClick={() => setConfirmOpen(false)}>
+               onClick={() => setBonusOpen(false)}>
             <div className="w-full max-w-sm rounded-2xl p-4"
                  style={{ background: 'var(--card)', color: 'var(--text)' }}
                  onClick={e => e.stopPropagation()}>
-              <div className="font-bold text-sm mb-1">Simpan catatan?</div>
-              <div className="text-xs mb-4" style={{ color: 'var(--muted)' }}>
-                {selectedNoteId
-                  ? 'Pilih apakah catatan ini diperbarui atau disimpan sebagai catatan terpisah.'
-                  : 'Catatan ini akan ditambahkan sebagai catatan terpisah.'}
+              <div className="text-[11px] font-semibold uppercase mb-2 tracking-wide"
+                   style={{ color: 'var(--accent)' }}>Tambahkan bonus pahala</div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+                Bonus Pahala (opsional)
+              </label>
+              <input type="number" value={bonus} onChange={e => setBonus(e.target.value)}
+                     placeholder="0" className="w-full px-3 py-2.5 rounded-xl text-sm mb-1"
+                     style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+              <div className="text-[10px] mb-3" style={{ color: 'var(--muted)' }}>
+                Misal +5 karena amal istimewa, atau −5 karena kurang sempurna. Kosongkan untuk 0.
               </div>
-              <div className="grid gap-2">
-                {selectedNoteId && (
-                  <button onClick={() => saveNote(false)}
-                          className="w-full py-2.5 rounded-xl text-sm font-semibold"
-                          style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
-                    Simpan perubahan
-                  </button>
-                )}
-                <button onClick={() => saveNote(true)}
-                        className="w-full py-2.5 rounded-xl text-sm font-semibold"
-                        style={{ background: 'var(--soft)', color: 'var(--text)' }}>
-                  Simpan sebagai catatan terpisah
-                </button>
-                <button onClick={() => setConfirmOpen(false)}
-                        className="w-full py-2 rounded-xl text-xs"
-                        style={{ color: 'var(--muted)' }}>Batal</button>
+              <div className="flex gap-2">
+                <button onClick={() => setBonusOpen(false)} className="flex-1 py-3 rounded-xl text-sm font-semibold"
+                        style={{ background: 'var(--soft)', color: 'var(--text)' }}>Kembali</button>
+                <button onClick={submitProgress}
+                        className="flex-1 py-3 rounded-xl text-sm font-bold"
+                        style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Submit</button>
               </div>
             </div>
           </div>
@@ -1384,10 +1379,10 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
                placeholder="0" className="w-full px-3 py-2.5 rounded-xl text-sm mb-1"
                style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
         <div className="text-[10px] mb-3" style={{ color: 'var(--muted)' }}>
-          Positif (+) untuk bonus kualitas, negatif (−) untuk pengurang. Kosongkan untuk 0.
+          Positif (+) untuk bonus kualitas, negatif (−) untuk pengurang. Kosongkan agar tidak diubah.
         </div>
         <div className="flex gap-2">
-          <button onClick={onUncheck} className="flex-1 py-3 rounded-xl text-sm font-semibold"
+          <button onClick={uncheckProgress} className="flex-1 py-3 rounded-xl text-sm font-semibold"
                   style={{ background: 'var(--soft)', color: 'var(--neg)', border: '1px solid var(--neg)' }}>
             {dc ? 'Tandai gagal' : 'Batalkan (kembalikan)'}
           </button>
@@ -1404,13 +1399,13 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
       <>
         {notesEditor}
         <div className="text-sm font-semibold text-center py-2">
-          {dc ? 'Apakah kamu berhasil meninggalkan amal ini?' : 'Apakah kamu sudah mengerjakan amal ini?'}
+          {dc ? 'Apakah kamu berhasil meninggalkan ' + amal.nama + '?' : 'Apakah kamu sudah mengerjakan ' + amal.nama + '?'}
         </div>
         <div className="flex gap-2 mt-1">
-          <button onClick={() => setStep('belum')}
+          <button onClick={onClose}
                   className="flex-1 py-3 rounded-xl text-sm font-semibold"
                   style={{ background: 'var(--soft)', color: 'var(--text)' }}>Belum</button>
-          <button onClick={() => setStep('bonus')}
+          <button onClick={() => setBonusOpen(true)}
                   className="flex-1 py-3 rounded-xl text-sm font-bold"
                   style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Iya</button>
         </div>
@@ -1418,40 +1413,34 @@ function AmalPopup({ amal, periodeKey, record, onSave, onSaveNotes, onUncheck, o
     );
   }
 
-  if (step === 'belum') {
-    return frame(
-      <>
-        <div className="text-sm font-semibold text-center py-2">Progres tidak dicentang.</div>
-        <div className="text-xs text-center mb-3" style={{ color: 'var(--muted)' }}>
-          Catatan tetap bisa disimpan terpisah tanpa mengubah progres amal.
-        </div>
-        <button onClick={onClose} className="w-full py-2.5 rounded-xl text-sm font-semibold"
-                style={{ background: 'var(--soft)', color: 'var(--text)' }}>Tutup</button>
-      </>
-    );
-  }
+  return null;
+}
 
-  return frame(
-    <>
-      <div className="text-[11px] font-semibold uppercase mb-2 tracking-wide"
-           style={{ color: 'var(--accent)' }}>Tambahkan bonus pahala</div>
-      <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
-        Bonus Pahala (opsional)
-      </label>
-      <input type="number" value={bonus} onChange={e => setBonus(e.target.value)}
-             placeholder="0" className="w-full px-3 py-2.5 rounded-xl text-sm mb-1"
-             style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
-      <div className="text-[10px] mb-3" style={{ color: 'var(--muted)' }}>
-        Misal +5 karena amal istimewa, atau −5 karena kurang sempurna. Kosongkan untuk 0.
+/* ============================================================
+   KOMPONEN: ALERT CANTIK (hilang otomatis 3,8 detik / klik OK)
+   ============================================================ */
+function AmalToast({ toast, onDismiss }) {
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(onDismiss, 3800);
+    return () => clearTimeout(t);
+  }, [toast]);
+  if (!toast) return null;
+  const err = toast.type === 'error';
+  const color = err ? 'var(--neg)' : 'var(--pos)';
+  return (
+    <div className="fixed left-0 right-0 z-[100] flex justify-center px-4 pointer-events-none"
+         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}>
+      <div role="status"
+           className="pointer-events-auto w-full max-w-sm rounded-2xl px-4 py-3 flex items-center gap-3 shadow-xl"
+           style={{ background: 'var(--card)', color: 'var(--text)', border: '1px solid var(--line)', borderLeft: '4px solid ' + color }}>
+        <div className="w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
+             style={{ background: color, color: '#fff' }}>{err ? '!' : '✓'}</div>
+        <div className="flex-1 text-sm font-semibold break-words">{toast.msg}</div>
+        <button onClick={onDismiss} className="px-3 py-1.5 rounded-lg text-xs font-bold shrink-0"
+                style={{ background: 'var(--soft)', color: 'var(--accent)' }}>OK</button>
       </div>
-      <div className="flex gap-2">
-        <button onClick={() => setStep('konfirmasi')} className="flex-1 py-3 rounded-xl text-sm font-semibold"
-                style={{ background: 'var(--soft)', color: 'var(--text)' }}>Kembali</button>
-        <button onClick={submitProgress}
-                className="flex-1 py-3 rounded-xl text-sm font-bold"
-                style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Submit</button>
-      </div>
-    </>
+    </div>
   );
 }
 
@@ -2187,6 +2176,7 @@ function App() {
   const [fullView, setFullView] = useState(null);
   const [popupTarget, setPopupTarget] = useState(null); // { amal, periodeKey }
   const [realNow, setRealNow] = useState(new Date());
+  const [toast, setToast] = useState(null);
 
   useEffect(() => {
     const iv = setInterval(() => setRealNow(new Date()), 60000);
@@ -2304,15 +2294,15 @@ function App() {
     try {
       localStorage.setItem(LS_RECORDS, JSON.stringify(next));
       setRecords(next);
-      alert(okMsg);
+      setToast({ type: 'ok', msg: okMsg });
       return true;
     } catch (err) {
-      alert(failMsg + ': ' + (err && err.message ? err.message : err));
+      setToast({ type: 'error', msg: failMsg + ': ' + (err && err.message ? err.message : err) });
       return false;
     }
   };
 
-  const handleSaveRecord = (amalId, periodeKey, data) => {
+  const handleSaveRecord = (amalId, periodeKey, data, okMsg) => {
     const next = JSON.parse(JSON.stringify(records));
     if (!next[amalId]) next[amalId] = {};
     const existing = next[amalId][periodeKey] || {};
@@ -2322,7 +2312,7 @@ function App() {
       tanggalCheck: data.checked ? (existing.tanggalCheck || toKey(new Date())) : existing.tanggalCheck,
       tanggalUpdate: toKey(new Date()),
     };
-    return commitRecords(next, 'Progres dan catatan berhasil disimpan.', 'Gagal menyimpan progres');
+    return commitRecords(next, okMsg || 'Progres berhasil disimpan.', 'Gagal menyimpan progres');
   };
 
   const handleSaveNotes = (amalId, periodeKey, catatanItems, okMsg) => {
@@ -2350,7 +2340,7 @@ function App() {
       bonus: 0,
       tanggalUpdate: toKey(new Date()),
     };
-    return commitRecords(next, 'Progres berhasil dibatalkan.', 'Gagal membatalkan progres');
+    return commitRecords(next, 'Amal dibatalkan, progres dikembalikan.', 'Gagal membatalkan progres');
   };
 
   const toggleExpand = (id) => setExpandedAmals(prev => ({ ...prev, [id]: !prev[id] }));
@@ -2448,12 +2438,14 @@ function App() {
           amal={popupTarget.amal}
           periodeKey={popupTarget.periodeKey}
           record={records[popupTarget.amal.id]?.[popupTarget.periodeKey]}
-          onSave={(data) => handleSaveRecord(popupTarget.amal.id, popupTarget.periodeKey, data)}
+          onSave={(data, msg) => handleSaveRecord(popupTarget.amal.id, popupTarget.periodeKey, data, msg)}
           onSaveNotes={(items, msg) => handleSaveNotes(popupTarget.amal.id, popupTarget.periodeKey, items, msg)}
           onUncheck={() => handleUncheck(popupTarget.amal.id, popupTarget.periodeKey)}
           onClose={() => setPopupTarget(null)}
         />
       )}
+
+      <AmalToast toast={toast} onDismiss={() => setToast(null)} />
 
       {fullView && (
         <FullDataView
