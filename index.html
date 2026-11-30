@@ -58,6 +58,7 @@ const LS_AMAL = 'kompas-amal-v1';
 const LS_RECORDS = 'kompas-records-v1';
 const LS_CHECKS_OLD = 'kompas-checks-v1';
 const LS_THEME = 'kompas-theme-v1';
+const LS_TRELLA = 'kompas-trella-v1';
 
 const SIFAT_INFO = {
   wajib:  { label: 'Wajib',  color: 'var(--wajib)',  icon: '✅', desc: 'Dikerjakan +N · Ditinggal −N' },
@@ -490,7 +491,7 @@ const LS_RENCANA = 'kalender-catatan-v1'; // data "rencana" dari kalender (terpi
 /* ============================================================
    BACKUP: EKSPOR / IMPOR DATA
    ============================================================ */
-const BACKUP_KEYS = [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_THEME, LS_RENCANA];
+const BACKUP_KEYS = [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_THEME, LS_RENCANA, LS_TRELLA];
 const fmtDMY = d => String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear();
 function periodKeyToDate(pk) {
   const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(String(pk));
@@ -1000,7 +1001,7 @@ function CalendarSection({ mode, amalList, records, simDate, onManage }) {
 /* ============================================================
    TAB KALENDER (hari besar + rencana dari kalender + catatan progres amal)
    ============================================================ */
-function TabKalender({ amal, records, simDate, onManage }) {
+function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
   const today = startOfDay(simDate);
   const [selected, setSelected] = useState(today);
   const [rencana, setRencana] = useState([]);
@@ -1030,6 +1031,7 @@ function TabKalender({ amal, records, simDate, onManage }) {
   const dayMap = useMemo(() => buildDayMap(amal, records, simDate), [amal, records, simDate]);
   const selRencana = byDate[selectedKey] || [];
   const selAmal = (dayMap[selectedKey] || []).filter(it => getNotes(it.record).length > 0);
+  const trellaDue = trellaBoards.flatMap(b => (b.cards || []).filter(c => !c.archived && c.dueDate === selectedKey).map(c => ({ ...c, boardName: b.name })));
 
   const closeForm = () => { setShowForm(false); setEditing(null); setFJudul(''); setFCatatan(''); setFStatus('rencana'); };
   useEffect(() => { closeForm(); }, [selectedKey]);
@@ -1072,6 +1074,7 @@ function TabKalender({ amal, records, simDate, onManage }) {
     if (cuti) dots.push({ c: 'var(--cuti)' });
     if ((byDate[k] || []).length) dots.push({ c: 'var(--note)' });
     if ((dayMap[k] || []).some(it => getNotes(it.record).length)) dots.push({ c: 'var(--amal)' });
+    if (trellaBoards.some(b => (b.cards || []).some(c => !c.archived && c.dueDate === k))) dots.push({ c: '#8b5cf6' });
     if (per) dots.push({ c: 'var(--accent)' });
     return { color, dots };
   };
@@ -1125,6 +1128,20 @@ function TabKalender({ amal, records, simDate, onManage }) {
             ))}
           </div>
         )}
+      </div>
+
+      {/* TUGAS TRELLA — tampil dari data Trella, tidak menggandakan penyimpanan */}
+      <div className="mt-4 rounded-3xl p-4" style={card}>
+        <div className="flex items-center gap-2 mb-2">
+          <span className="text-sm font-bold">🗂️ Tugas Trella</span>
+          {trellaDue.length > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{background:'var(--soft)',color:'var(--accent)'}}>{trellaDue.length}</span>}
+        </div>
+        {trellaDue.length ? <div className="space-y-2">
+          {trellaDue.map(c => <div key={c.id} className="rounded-xl p-2.5" style={{background:'var(--soft)'}}>
+            <div className="text-sm font-semibold">{c.title}</div>
+            <div className="text-[11px] mt-0.5" style={{color:'var(--muted)'}}>{c.boardName} · Tenggat</div>
+          </div>)}
+        </div> : <div className="text-xs py-2" style={{color:'var(--muted)'}}>Tidak ada tenggat kartu Trella pada tanggal ini.</div>}
       </div>
 
       {/* RENCANA — dibuat dari kalender (disimpan terpisah) */}
@@ -2236,22 +2253,27 @@ function Sidebar({
           <SidebarItem icon="📋" label="Kelola Amal"
                        onClick={() => { setTab('kelola'); onClose(); }}
                        active={tab === 'kelola'} />
+          <SidebarItem icon="🗂️" label="Trella"
+                       onClick={() => { setTab('trella'); onClose(); }}
+                       active={tab === 'trella'} />
 
-          <h3 className="text-[11px] font-bold uppercase mb-2 mt-5 px-1" style={{ color: 'var(--muted)' }}>Simulasi</h3>
-          <div className="grid grid-cols-3 gap-1.5">
-            <button onClick={onPrevDay}
-                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
-                    style={{ background: 'var(--soft)', color: 'var(--text)' }}>◀ Mundur</button>
-            <button onClick={onToday}
-                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
-                    style={{
-                      background: simIsToday ? 'var(--soft)' : 'var(--accent)',
-                      color: simIsToday ? 'var(--text)' : 'var(--accent-text)',
-                    }}>Hari ini</button>
-            <button onClick={onNextDay}
-                    className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
-                    style={{ background: 'var(--soft)', color: 'var(--text)' }}>Maju ▶</button>
-          </div>
+          {tab !== 'trella' && <>
+            <h3 className="text-[11px] font-bold uppercase mb-2 mt-5 px-1" style={{ color: 'var(--muted)' }}>Simulasi</h3>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button onClick={onPrevDay}
+                      className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                      style={{ background: 'var(--soft)', color: 'var(--text)' }}>◀ Mundur</button>
+              <button onClick={onToday}
+                      className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                      style={{
+                        background: simIsToday ? 'var(--soft)' : 'var(--accent)',
+                        color: simIsToday ? 'var(--text)' : 'var(--accent-text)',
+                      }}>Hari ini</button>
+              <button onClick={onNextDay}
+                      className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
+                      style={{ background: 'var(--soft)', color: 'var(--text)' }}>Maju ▶</button>
+            </div>
+          </>}
 
           <h3 className="text-[11px] font-bold uppercase mb-2 mt-5 px-1" style={{ color: 'var(--muted)' }}>Tampilan</h3>
           <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl" style={{ background: 'var(--soft)' }}>
@@ -2297,7 +2319,7 @@ function Sidebar({
 /* ============================================================
    KOMPONEN: HEADER
    ============================================================ */
-function Header({ tab, simDate, simIsToday, onOpenMenu, onPrevDay, onToday, onNextDay }) {
+function Header({ tab, simDate, simIsToday, onOpenMenu, onPrevDay, onToday, onNextDay, onTrellaToggleSidebar, trellaSearchOpen, onTrellaToggleSearch, trellaFilter, onTrellaFilterChange }) {
   const [hari, tanggal] = formatDateFull(simDate).split(', ');
   return (
     <div className="mb-4">
@@ -2308,35 +2330,51 @@ function Header({ tab, simDate, simIsToday, onOpenMenu, onPrevDay, onToday, onNe
                   style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}>☰</button>
           <div className="min-w-0">
             <div className="text-xl font-bold leading-tight">
-              {tab === 'beranda' ? 'Beranda' : tab === 'kalender' ? 'Kalender' : 'Kelola Amal'}
+              {tab === 'beranda' ? 'Beranda' : tab === 'kalender' ? 'Kalender' : tab === 'trella' ? 'Trella' : 'Kelola Amal'}
             </div>
             <div className="text-[11px]" style={{ color: 'var(--muted)' }}>Kompas · Arah Hidup</div>
           </div>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <button onClick={onPrevDay}
-                  className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
-                  style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
-                  title="Mundur 1 hari">◀</button>
-          <button onClick={onToday}
-                  className="px-2.5 h-9 rounded-full flex flex-col items-center justify-center active:scale-95"
-                  style={{
-                    background: simIsToday ? 'var(--card)' : 'var(--accent)',
-                    border: simIsToday ? '1px solid var(--line)' : 'none',
-                    color: simIsToday ? 'var(--text)' : 'var(--accent-text)',
-                    minWidth: 110,
-                  }}
-                  title={simIsToday ? 'Hari ini' : 'Kembali ke hari ini'}>
-            <div className="text-[10px] font-semibold leading-tight">{hari}</div>
-            <div className="text-[11px] font-bold leading-tight">{tanggal}</div>
-          </button>
-          <button onClick={onNextDay}
-                  className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
-                  style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
-                  title="Maju 1 hari">▶</button>
-        </div>
+        {tab === 'trella' ? (
+          <div className="flex items-center gap-1 shrink-0 min-w-0">
+            <button onClick={onTrellaToggleSearch}
+                    className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90 shrink-0"
+                    style={{ background: trellaSearchOpen ? 'var(--accent)' : 'var(--card)', border: '1px solid var(--line)', color: trellaSearchOpen ? 'var(--accent-text)' : 'var(--text)' }}
+                    title="Cari kartu" aria-label="Tampilkan pencarian kartu">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+            </button>
+            {trellaSearchOpen && <input autoFocus value={trellaFilter} onChange={e => onTrellaFilterChange(e.target.value)} placeholder="Cari kartu..." className="w-24 sm:w-36 min-w-0 h-9 rounded-full px-3 text-xs outline-none" style={{ background: 'var(--card)', color: 'var(--text)', border: '1px solid var(--line)' }} />}
+            <button onClick={onTrellaToggleSidebar}
+                    className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90 shrink-0"
+                    style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
+                    title="Buka menu Trella" aria-label="Buka menu Trella"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1 shrink-0">
+            <button onClick={onPrevDay}
+                    className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
+                    style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
+                    title="Mundur 1 hari">◀</button>
+            <button onClick={onToday}
+                    className="px-2.5 h-9 rounded-full flex flex-col items-center justify-center active:scale-95"
+                    style={{
+                      background: simIsToday ? 'var(--card)' : 'var(--accent)',
+                      border: simIsToday ? '1px solid var(--line)' : 'none',
+                      color: simIsToday ? 'var(--text)' : 'var(--accent-text)',
+                      minWidth: 110,
+                    }}
+                    title={simIsToday ? 'Hari ini' : 'Kembali ke hari ini'}>
+              <div className="text-[10px] font-semibold leading-tight">{hari}</div>
+              <div className="text-[11px] font-bold leading-tight">{tanggal}</div>
+            </button>
+            <button onClick={onNextDay}
+                    className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90"
+                    style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--text)' }}
+                    title="Maju 1 hari">▶</button>
+          </div>
+        )}
       </div>
-      {!simIsToday && (
+      {!simIsToday && tab !== 'trella' && (
         <div className="text-center text-[11px] font-semibold py-1.5 rounded-xl"
              style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>
           🧪 Mode Simulasi · simulasi hari ke-{simDate.getDate()} · ketuk tanggal untuk reset
@@ -2528,12 +2566,369 @@ function TabKelola({ amal, onAdd, onEdit, onDelete, simDate }) {
   );
 }
 
+
+/* ============================================================
+   TRELLA — papan produktivitas (penyimpanan terpisah)
+   ============================================================ */
+const TRELLA_DEFAULT_COLUMNS = [
+  { id: 'inbox', title: 'Inbox' },
+  { id: 'todo', title: 'Akan Dikerjakan' },
+  { id: 'doing', title: 'Sedang Dikerjakan' },
+  { id: 'done', title: 'Selesai' },
+];
+const trellaId = prefix => prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+const makeTrellaBoard = name => ({
+  id: trellaId('board'), name: name || 'Papan Baru',
+  columns: TRELLA_DEFAULT_COLUMNS.map(c => ({ ...c, id: trellaId('col') })),
+  cards: [],
+});
+function normalizeTrella(data) {
+  if (!data || !Array.isArray(data.boards) || data.boards.length === 0) return { boards: [makeTrellaBoard('Papan Saya')] };
+  return { boards: data.boards.map(b => ({
+    ...b,
+    columns: Array.isArray(b.columns) && b.columns.length ? b.columns : TRELLA_DEFAULT_COLUMNS.map(c => ({ ...c, id: trellaId('col') })),
+    cards: Array.isArray(b.cards) ? b.cards : [],
+  })) };
+}
+function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
+  const [boardId, setBoardId] = useState(data.boards[0]?.id || '');
+  const [detail, setDetail] = useState(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [settingsSection, setSettingsSection] = useState('menu');
+  const [dialog, setDialog] = useState(null);
+  const [dialogValue, setDialogValue] = useState('');
+  const [composer, setComposer] = useState(null);
+  const [columnMenuId, setColumnMenuId] = useState(null);
+  const [composerForm, setComposerForm] = useState({ title: '', description: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
+  const board = data.boards.find(b => b.id === boardId) || data.boards[0];
+  useEffect(() => { if (board && board.id !== boardId) setBoardId(board.id); }, [data.boards]);
+  useEffect(() => { if (settingsOpen) setSettingsSection('menu'); }, [settingsOpen]);
+  if (!board) return null;
+
+  const updateBoard = updater => onChange({ ...data, boards: data.boards.map(b => b.id === board.id ? updater(b) : b) });
+  const openManageDialog = (kind, mode, item = null) => {
+    setDialog({ kind, mode, itemId: item?.id || null });
+    setDialogValue(mode === 'rename' ? (kind === 'board' ? board.name : item.title) : '');
+  };
+  const submitManageDialog = () => {
+    const value = dialogValue.trim();
+    if (!value || !dialog) return;
+    if (dialog.kind === 'board' && dialog.mode === 'add') {
+      const b = makeTrellaBoard(value);
+      onChange({ ...data, boards: [...data.boards, b] });
+      setBoardId(b.id);
+      setShowArchived(false);
+    } else if (dialog.kind === 'board' && dialog.mode === 'rename') {
+      updateBoard(b => ({ ...b, name: value }));
+    } else if (dialog.kind === 'column' && dialog.mode === 'add') {
+      updateBoard(b => ({ ...b, columns: [...b.columns, { id: trellaId('col'), title: value }] }));
+    } else if (dialog.kind === 'column' && dialog.mode === 'rename') {
+      updateBoard(b => ({ ...b, columns: b.columns.map(c => c.id === dialog.itemId ? { ...c, title: value } : c) }));
+    }
+    setDialog(null);
+    setDialogValue('');
+  };
+  const deleteBoard = () => {
+    if (data.boards.length <= 1) { alert('Minimal harus ada satu papan.'); return; }
+    if (!confirm('Hapus papan "' + board.name + '" beserta seluruh kartunya?')) return;
+    const next = data.boards.filter(b => b.id !== board.id);
+    onChange({ ...data, boards: next }); setBoardId(next[0].id); setDetail(null);
+  };
+  const addColumn = () => openManageDialog('column', 'add');
+  const renameColumn = col => openManageDialog('column', 'rename', col);
+  const moveColumn = (col, dir) => updateBoard(b => {
+    const arr = [...b.columns], i = arr.findIndex(c => c.id === col.id), j = i + dir;
+    if (j < 0 || j >= arr.length) return b;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    return { ...b, columns: arr };
+  });
+  const deleteColumn = col => {
+    if (board.columns.length <= 1) { alert('Sebuah papan harus memiliki minimal satu kolom.'); return; }
+    const cards = board.cards.filter(c => !c.archived && c.columnId === col.id);
+    if (cards.length && !confirm('Kolom berisi ' + cards.length + ' kartu. Pindahkan kartu ke kolom pertama yang tersisa?')) return;
+    const remaining = board.columns.filter(c => c.id !== col.id);
+    const destination = remaining[0].id;
+    updateBoard(b => ({ ...b, columns: remaining, cards: b.cards.map(c => c.columnId === col.id ? { ...c, columnId: destination } : c) }));
+  };
+  const addCard = (columnId, parentId = null) => {
+    setComposer({ columnId, parentId });
+    setComposerForm({ title: '', description: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
+  };
+  const saveNewCard = () => {
+    const title = composerForm.title.trim();
+    if (!title || !composer) return;
+    const card = {
+      id: trellaId('card'), title, description: composerForm.description.trim(),
+      columnId: composer.columnId, parentId: composer.parentId, dueDate: composerForm.dueDate,
+      priority: composerForm.priority, labels: composerForm.labels.split(',').map(x => x.trim()).filter(Boolean),
+      checklist: [], repeat: composerForm.repeat, completed: false, archived: false, createdAt: new Date().toISOString()
+    };
+    updateBoard(b => ({ ...b, cards: [...b.cards, card] }));
+    setComposer(null);
+  };
+  const updateCard = (id, patch) => updateBoard(b => ({ ...b, cards: b.cards.map(c => c.id === id ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c) }));
+  const getTreeIds = id => {
+    const found = [id];
+    const walk = parent => board.cards.filter(c => c.parentId === parent).forEach(c => { found.push(c.id); walk(c.id); });
+    walk(id); return found;
+  };
+  const archiveCard = card => {
+    const ids = new Set(getTreeIds(card.id));
+    updateBoard(b => ({ ...b, cards: b.cards.map(c => ids.has(c.id) ? { ...c, archived: true } : c) }));
+    setDetail(null);
+  };
+  const restoreCard = card => {
+    const ids = new Set(getTreeIds(card.id));
+    updateBoard(b => ({ ...b, cards: b.cards.map(c => ids.has(c.id) ? { ...c, archived: false } : c) }));
+  };
+  const deleteCard = card => {
+    if (!confirm('Hapus kartu beserta seluruh subkartunya secara permanen?')) return;
+    const ids = new Set(getTreeIds(card.id));
+    updateBoard(b => ({ ...b, cards: b.cards.filter(c => !ids.has(c.id)) })); setDetail(null);
+  };
+  const moveCard = (card, columnId) => {
+    const wasDone = card.columnId === board.columns[board.columns.length - 1]?.id;
+    const willDone = columnId === board.columns[board.columns.length - 1]?.id;
+    let nextCard = null;
+    // Tugas berulang membuat salinan periode berikutnya ketika ditandai selesai.
+    if (!wasDone && willDone && card.repeat && card.repeat !== 'none' && card.dueDate) {
+      const next = new Date(card.dueDate + 'T12:00:00');
+      if (card.repeat === 'daily') next.setDate(next.getDate() + 1);
+      if (card.repeat === 'weekly') next.setDate(next.getDate() + 7);
+      if (card.repeat === 'monthly') next.setMonth(next.getMonth() + 1);
+      if (card.repeat === 'yearly') next.setFullYear(next.getFullYear() + 1);
+      nextCard = { ...card, id: trellaId('card'), columnId: board.columns[0].id, dueDate: toKey(next), checklist: (card.checklist || []).map(x => ({ ...x, id: trellaId('check'), done: false })), completed: false, archived: false, createdAt: new Date().toISOString(), parentId: card.parentId || null };
+    }
+    updateBoard(b => ({ ...b, cards: [...b.cards.map(c => c.id === card.id ? { ...c, columnId, updatedAt: new Date().toISOString() } : c), ...(nextCard ? [nextCard] : [])] }));
+  };
+  const activeCards = board.cards.filter(c => !c.archived);
+  const visibleCards = board.cards.filter(c => !!c.archived === showArchived);
+  const childrenOf = id => visibleCards.filter(c => c.parentId === id);
+  const roots = visibleCards.filter(c => !c.parentId || !visibleCards.some(parent => parent.id === c.parentId));
+  const selectedCard = board.cards.find(c => c.id === detail);
+  const dueCount = activeCards.filter(c => c.dueDate).length;
+
+  const cardNode = (card, depth = 0) => {
+    const children = childrenOf(card.id);
+    const done = card.checklist || [];
+    const checked = done.filter(x => x.done).length;
+    const subTree = board.cards.filter(c => c.parentId === card.id);
+    const completedSubs = subTree.filter(c => c.columnId === board.columns[board.columns.length - 1]?.id).length;
+    const totalSubs = subTree.length;
+    const match = !filter || (card.title + ' ' + (card.description || '')).toLowerCase().includes(filter.toLowerCase());
+    if (!match && !children.length) return null;
+    return <div key={card.id} className="space-y-1">
+      <div className="w-full rounded-xl p-3 transition" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+        <div className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            checked={!!card.completed}
+            onChange={e => updateCard(card.id, { completed: e.target.checked })}
+            onClick={e => e.stopPropagation()}
+            aria-label={card.completed ? 'Tandai tugas belum selesai' : 'Tandai tugas selesai'}
+            title={card.completed ? 'Tandai belum selesai' : 'Tandai selesai'}
+            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer"
+            style={{ accentColor: 'var(--accent)' }}
+          />
+          <div className="flex-1 min-w-0 flex items-start gap-1.5">
+            <button onClick={() => setDetail(card.id)} className="flex-1 min-w-0 text-left active:opacity-70">
+              <div className="flex items-start gap-2">
+                <span className="text-sm flex-1 min-w-0 font-semibold break-words" style={{ textDecoration: card.completed ? 'line-through' : 'none', color: card.completed ? 'var(--muted)' : 'var(--text)' }}>{card.title}</span>
+                {card.priority === 'high' && <span className="text-[10px] rounded-full px-2 py-0.5 shrink-0" style={{ background: 'rgba(245,158,11,.15)', color: '#d97706' }}>Prioritas</span>}
+              </div>
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {card.dueDate && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>📅 {card.dueDate}</span>}
+                {done.length > 0 && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>☑ {checked}/{done.length}</span>}
+                {totalSubs > 0 && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>▤ {completedSubs}/{totalSubs} subkartu</span>}
+                {(card.labels || []).map((l,i) => <span key={i} className="text-[10px] rounded-full px-2 py-0.5" style={{ background: 'var(--soft)', color: 'var(--accent)' }}>{l}</span>)}
+              </div>
+            </button>
+            <button type="button" onClick={e => e.stopPropagation()} className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-xs" style={{color:'var(--muted)',background:'var(--soft)'}} title="Edit (segera tersedia)" aria-label="Edit kartu">✎</button>
+          </div>
+        </div>
+      </div>
+      {children.length > 0 && <div className="ml-3 pl-2 space-y-1" style={{ borderLeft: '2px solid var(--line)' }}>{children.map(c => cardNode(c, depth + 1))}</div>}
+    </div>;
+  };
+
+  return <div className="space-y-4">
+    {!showArchived ? <div className="flex items-start gap-3 overflow-x-auto pb-3 -mx-1 px-1 snap-x">
+      {board.columns.map((col, index) => <section key={col.id} className="rounded-2xl p-2.5 shrink-0 self-start h-fit w-[82vw] max-w-[310px] snap-start" style={{ background: 'var(--soft)', border: '1px solid var(--line)' }}>
+        <div className="flex items-center gap-2 mb-2 relative">
+          <div className="font-bold text-sm flex-1 min-w-0 truncate">{col.title}</div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[10px]" style={{ color: 'var(--muted)' }}>{activeCards.filter(c => c.columnId === col.id && !c.parentId).length}</span>
+            <button type="button" onClick={() => setColumnMenuId(columnMenuId === col.id ? null : col.id)} className="w-7 h-7 rounded-lg flex items-center justify-center text-lg leading-none" style={{background:'var(--card)',color:'var(--muted)'}} aria-label={'Pengaturan kolom ' + col.title} title="Pengaturan kolom">⋮</button>
+          </div>
+          {columnMenuId === col.id && <div className="absolute right-0 top-full mt-1 z-40 w-56 rounded-xl py-1 shadow-xl overflow-hidden" style={{background:'var(--card)',border:'1px solid var(--line)',color:'var(--text)'}}>
+            <ul className="list-none m-0 p-1 text-xs">
+              <li><button onClick={() => {setColumnMenuId(null);renameColumn(col);}} className="w-full text-left px-3 py-2 rounded-md hover:bg-black/5">Ubah nama kolom</button></li>
+              <li><button onClick={() => {setColumnMenuId(null);moveColumn(col,-1);}} disabled={index===0} className="w-full text-left px-3 py-2 rounded-md disabled:opacity-35 hover:bg-black/5">Pindahkan ke kiri</button></li>
+              <li><button onClick={() => {setColumnMenuId(null);moveColumn(col,1);}} disabled={index===board.columns.length-1} className="w-full text-left px-3 py-2 rounded-md disabled:opacity-35 hover:bg-black/5">Pindahkan ke kanan</button></li>
+              <li><button onClick={() => {setColumnMenuId(null);deleteColumn(col);}} className="w-full text-left px-3 py-2 rounded-md hover:bg-black/5" style={{color:'var(--neg)'}}>Hapus kolom</button></li>
+              <li className="my-1" style={{borderTop:'1px solid var(--line)'}}></li>
+              <li><span className="block px-3 py-2">Atur warna kolom</span></li>
+              <li><span className="block px-3 py-2">Tambahkan deskripsi</span></li>
+              <li><span className="block px-3 py-2">Atur batas jumlah kartu</span></li>
+              <li><span className="block px-3 py-2">Urutkan kartu otomatis</span></li>
+              <li><span className="block px-3 py-2">Duplikat kolom</span></li>
+              <li><span className="block px-3 py-2">Arsipkan semua kartu</span></li>
+            </ul>
+          </div>}
+        </div>
+        <div className="space-y-2">
+          {activeCards.filter(c => c.columnId === col.id && !c.parentId).map(c => cardNode(c))}
+          {activeCards.filter(c => c.columnId === col.id && !c.parentId).length === 0 && <div className="text-xs py-4 text-center" style={{ color: 'var(--muted)' }}>Belum ada kartu</div>}
+        </div>
+        {composer && composer.columnId === col.id && !composer.parentId ? <div className="flex items-center gap-1.5 mt-2" id="sabarr">
+          <input autoFocus type="text" value={composerForm.title} onChange={e => setComposerForm(v => ({...v,title:e.target.value}))} onKeyDown={e => {if(e.key==='Enter') saveNewCard(); if(e.key==='Escape') setComposer(null);}} placeholder="Judul kartu" className="min-w-0 flex-1 rounded-sm px-2 py-2 text-xs" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}} />
+          <button type="button" onClick={saveNewCard} disabled={!composerForm.title.trim()} className="shrink-0 rounded-sm px-2.5 py-2 text-xs font-semibold disabled:opacity-40" style={{background:'var(--accent)',color:'var(--accent-text)'}}>＋ Simpan</button>
+          <button type="button" onClick={() => setComposer(null)} className="shrink-0 px-1.5 py-2 text-xs" style={{color:'var(--muted)'}} aria-label="Batal">×</button>
+        </div> : <div className="flex mt-2" id="sabarr">
+          <button onClick={() => addCard(col.id)} className="w-full py-1.5 rounded-sm text-xs font-semibold flex items-center justify-start gap-2 px-3" style={{ background: 'var(--card)', color: 'var(--accent)' }}>
+            <span className="text-lg font-bold leading-none">＋</span><span>Tambah kartu</span>
+          </button>
+        </div>}
+      </section>)}
+      <button onClick={addColumn} className="shrink-0 w-12 rounded-2xl text-2xl" style={{ background: 'var(--card)', border: '1px dashed var(--line)', color: 'var(--accent)' }}>＋</button>
+    </div> : <div className="rounded-2xl p-3 space-y-2" style={{ background: 'var(--soft)' }}>
+      <div className="font-bold text-sm mb-2">Kartu diarsipkan</div>
+      {roots.length ? roots.map(c => <div key={c.id} className="rounded-xl p-3" style={{ background: 'var(--card)' }}>
+        <div className="flex items-start gap-2">
+          <input type="checkbox" checked={!!c.completed} onChange={e => updateCard(c.id, { completed: e.target.checked })} className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer" style={{accentColor:'var(--accent)'}} aria-label="Tandai tugas selesai" />
+          <div className="font-semibold text-sm flex-1" style={{textDecoration:c.completed?'line-through':'none',color:c.completed?'var(--muted)':'var(--text)'}}>{c.title}</div>
+        </div>
+        <div className="flex gap-2 mt-2"><button onClick={() => restoreCard(c)} className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>Pulihkan</button><button onClick={() => deleteCard(c)} className="text-xs" style={{ color: 'var(--neg)' }}>Hapus permanen</button></div>
+      </div>) : <div className="text-xs py-5 text-center" style={{ color: 'var(--muted)' }}>Arsip masih kosong.</div>}
+    </div>}
+
+    {selectedCard && <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-2 sm:p-4" style={{ background: 'rgba(0,0,0,.55)' }} onClick={() => setDetail(null)}>
+      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl p-4" style={{ background: 'var(--card)', color: 'var(--text)' }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center gap-2 mb-3"><div className="font-bold text-lg flex-1">Detail Kartu</div><button onClick={() => setDetail(null)} className="w-9 h-9 rounded-full" style={{ background: 'var(--soft)' }}>✕</button></div>
+        <label className="text-xs font-semibold">Judul</label>
+        <input value={selectedCard.title} onChange={e => updateCard(selectedCard.id,{title:e.target.value})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
+        <label className="text-xs font-semibold">Deskripsi</label>
+        <textarea value={selectedCard.description || ''} onChange={e => updateCard(selectedCard.id,{description:e.target.value})} rows="3" className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          <div><label className="text-xs font-semibold">Tenggat</label><input type="date" value={selectedCard.dueDate || ''} onChange={e => updateCard(selectedCard.id,{dueDate:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>
+          <div><label className="text-xs font-semibold">Prioritas</label><select value={selectedCard.priority || 'normal'} onChange={e => updateCard(selectedCard.id,{priority:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="low">Rendah</option><option value="normal">Normal</option><option value="high">Tinggi</option></select></div>
+        </div>
+        <label className="text-xs font-semibold">Label (pisahkan dengan koma)</label>
+        <input value={(selectedCard.labels || []).join(', ')} onChange={e => updateCard(selectedCard.id,{labels:e.target.value.split(',').map(x=>x.trim()).filter(Boolean)})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
+        <label className="text-xs font-semibold">Pengulangan tugas</label>
+        <select value={selectedCard.repeat || 'none'} onChange={e => updateCard(selectedCard.id,{repeat:e.target.value})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="none">Tidak berulang</option><option value="daily">Setiap hari</option><option value="weekly">Setiap minggu</option><option value="monthly">Setiap bulan</option><option value="yearly">Setiap tahun</option></select>
+        <div className="flex items-center justify-between mb-2"><div className="font-bold text-sm">Checklist</div><button onClick={() => updateCard(selectedCard.id,{checklist:[...(selectedCard.checklist||[]),{id:trellaId('check'),text:'Item baru',done:false}]})} className="text-xs font-semibold" style={{ color:'var(--accent)' }}>＋ Tambah</button></div>
+        {(selectedCard.checklist || []).map(item => <div key={item.id} className="flex gap-2 items-center mb-2"><input type="checkbox" checked={!!item.done} onChange={e => updateCard(selectedCard.id,{checklist:selectedCard.checklist.map(x=>x.id===item.id?{...x,done:e.target.checked}:x)})} /><input value={item.text} onChange={e => updateCard(selectedCard.id,{checklist:selectedCard.checklist.map(x=>x.id===item.id?{...x,text:e.target.value}:x)})} className="flex-1 min-w-0 rounded-lg p-2 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /><button onClick={() => updateCard(selectedCard.id,{checklist:selectedCard.checklist.filter(x=>x.id!==item.id)})} style={{color:'var(--neg)'}}>×</button></div>)}
+        <div className="flex items-center justify-between mt-4 mb-2"><div className="font-bold text-sm">Subkartu</div>{!(composer && composer.parentId === selectedCard.id) && <button onClick={() => addCard(selectedCard.columnId,selectedCard.id)} className="text-xs font-semibold" style={{color:'var(--accent)'}}>＋ Tambah subkartu</button>}</div>
+        {board.cards.filter(c => c.parentId === selectedCard.id).map(c => <button key={c.id} onClick={() => setDetail(c.id)} className="w-full text-left p-2 rounded-lg mb-1 text-xs" style={{background:'var(--soft)'}}>↳ {c.title}</button>)}
+        {composer && composer.parentId === selectedCard.id && <div className="flex items-center gap-1.5 mt-2" id="sabarr">
+          <input autoFocus type="text" value={composerForm.title} onChange={e => setComposerForm(v => ({...v,title:e.target.value}))} onKeyDown={e => {if(e.key==='Enter') saveNewCard(); if(e.key==='Escape') setComposer(null);}} placeholder="Judul subkartu" className="min-w-0 flex-1 rounded-sm px-2 py-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} />
+          <button type="button" onClick={saveNewCard} disabled={!composerForm.title.trim()} className="shrink-0 rounded-sm px-2.5 py-2 text-xs font-semibold disabled:opacity-40" style={{background:'var(--accent)',color:'var(--accent-text)'}}>＋ Simpan</button>
+          <button type="button" onClick={() => setComposer(null)} className="shrink-0 px-1.5 py-2 text-xs" style={{color:'var(--muted)'}} aria-label="Batal">×</button>
+        </div>}
+        {selectedCard.parentId && <button onClick={() => updateCard(selectedCard.id,{parentId:null})} className="text-xs mt-2" style={{color:'var(--muted)'}}>Lepaskan dari kartu induk</button>}
+        <div className="flex flex-wrap gap-2 mt-5 pt-3" style={{borderTop:'1px solid var(--line)'}}>
+          {selectedCard.columnId && <select value={selectedCard.columnId} onChange={e=>moveCard(selectedCard,e.target.value)} className="flex-1 min-w-[140px] rounded-xl p-2 text-xs" style={{background:'var(--soft)',color:'var(--text)',border:'1px solid var(--line)'}}>{board.columns.map(c=><option key={c.id} value={c.id}>Pindah: {c.title}</option>)}</select>}
+          <button onClick={()=>archiveCard(selectedCard)} className="px-3 py-2 rounded-xl text-xs font-semibold" style={{background:'var(--soft)',color:'var(--accent)'}}>Arsipkan</button>
+          <button onClick={()=>deleteCard(selectedCard)} className="px-3 py-2 rounded-xl text-xs" style={{color:'var(--neg)'}}>Hapus</button>
+          <button onClick={()=>{ saveLS(LS_TRELLA, data); setDetail(null); }} className="w-full sm:flex-1 py-3 rounded-xl text-sm font-bold active:scale-[.98]" style={{background:'var(--accent)',color:'var(--accent-text)'}}>✓ Simpan</button>
+        </div>
+      </div>
+    </div>}
+
+    {settingsOpen && <>
+      <div className="fixed inset-0 z-[75]" style={{background:'rgba(0,0,0,.48)',backdropFilter:'blur(2px)'}} onClick={onCloseSettings}></div>
+      <aside className="fixed top-0 right-0 z-[76] h-full w-[min(88vw,360px)] overflow-y-auto p-4 shadow-2xl" style={{background:'var(--card)',color:'var(--text)',borderLeft:'1px solid var(--line)',paddingTop:'max(16px, env(safe-area-inset-top))',paddingBottom:'max(16px, env(safe-area-inset-bottom))'}}>
+        <div className="flex items-center gap-3 mb-5">
+          {settingsSection !== 'menu' && <button onClick={() => setSettingsSection('menu')} className="w-9 h-9 rounded-xl shrink-0" style={{background:'var(--soft)',color:'var(--text)'}} title="Kembali ke daftar pengaturan">‹</button>}
+          <div className="flex-1 min-w-0">
+            <div className="font-bold text-base">{settingsSection === 'boards' ? 'Kelola papan' : 'Menu Trella'}</div>
+            <div className="text-xs mt-0.5" style={{color:'var(--muted)'}}>{settingsSection === 'boards' ? 'Atur papan dan arsip kartu' : 'Pengaturan ruang kerja Trella'}</div>
+          </div>
+          <button onClick={onCloseSettings} className="w-9 h-9 rounded-full shrink-0" style={{background:'var(--soft)'}} aria-label="Tutup menu">✕</button>
+        </div>
+
+        {settingsSection === 'menu' ? <div className="space-y-2">
+          <button onClick={() => setSettingsSection('boards')} className="w-full flex items-center gap-3 rounded-2xl p-3 text-left active:scale-[.99]" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>▤</span>
+            <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Kelola papan</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Pilih, tambah, ubah, dan hapus papan</span></span>
+            <span style={{color:'var(--muted)'}}>›</span>
+          </button>
+
+          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <div className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>⚡</span>
+              <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Automasi</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Pengaturan otomatis untuk tugas</span></span>
+              <span className="text-[10px] rounded-full px-2 py-1" style={{background:'var(--card)',color:'var(--muted)'}}>Segera</span>
+            </div>
+            <div className="mt-3 pt-3 space-y-2" style={{borderTop:'1px solid var(--line)'}}>
+              <div className="text-xs font-semibold">Saat tugas dicentang</div>
+              <div className="flex items-start gap-2 rounded-xl p-2.5" style={{background:'var(--card)',border:'1px solid var(--line)',opacity:.72}}>
+                <span className="w-4 h-4 rounded-full border mt-0.5 shrink-0" style={{borderColor:'var(--muted)'}}></span>
+                <span className="text-xs">Otomatis pindahkan kartu ke kolom Selesai</span>
+              </div>
+              <div className="flex items-start gap-2 rounded-xl p-2.5" style={{background:'var(--card)',border:'1px solid var(--line)',opacity:.72}}>
+                <span className="w-4 h-4 rounded-full border mt-0.5 shrink-0" style={{borderColor:'var(--muted)'}}></span>
+                <span className="text-xs">Biarkan kartu tetap di kolom saat ini</span>
+              </div>
+              <div className="text-[10px]" style={{color:'var(--muted)'}}>Pilihan automasi ini masih berupa tampilan dan belum dapat diaktifkan.</div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl p-3 flex items-center gap-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>☑</span>
+            <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Checklist kartu</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Tandai tugas selesai langsung dari kartu</span></span>
+          </div>
+        </div> : <div className="space-y-4">
+          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <label className="block text-xs font-semibold mb-2">Papan aktif</label>
+            <select value={board.id} onChange={e => { setBoardId(e.target.value); setShowArchived(false); }} className="w-full rounded-xl px-3 py-3 text-sm font-semibold" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>
+              {data.boards.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </select>
+            <div className="grid grid-cols-2 gap-2 mt-3">
+              <button onClick={() => openManageDialog('board','add')} className="py-2.5 rounded-xl text-sm font-semibold" style={{background:'var(--accent)',color:'var(--accent-text)'}}>＋ Papan baru</button>
+              <button onClick={() => openManageDialog('board','rename')} className="py-2.5 rounded-xl text-sm font-semibold" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>✎ Ubah papan</button>
+            </div>
+          </div>
+          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <div className="text-xs" style={{color:'var(--muted)'}}>Ringkasan papan</div>
+            <div className="font-bold text-sm mt-1">{activeCards.length} kartu aktif · {dueCount} bertenggat</div>
+            <button onClick={deleteBoard} className="text-xs font-semibold mt-3" style={{color:'var(--neg)'}}>Hapus papan ini</button>
+          </div>
+          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <div className="font-semibold text-xs mb-2">Tampilan papan</div>
+            <div className="flex gap-2">
+              <button onClick={() => {setShowArchived(false);onCloseSettings();}} className="flex-1 py-2.5 rounded-xl text-xs font-semibold" style={{background:!showArchived?'var(--accent)':'var(--card)',color:!showArchived?'var(--accent-text)':'var(--text)'}}>Papan</button>
+              <button onClick={() => {setShowArchived(true);onCloseSettings();}} className="flex-1 py-2.5 rounded-xl text-xs font-semibold" style={{background:showArchived?'var(--accent)':'var(--card)',color:showArchived?'var(--accent-text)':'var(--text)'}}>Arsip ({board.cards.filter(c => c.archived).length})</button>
+            </div>
+          </div>
+        </div>}
+      </aside>
+    </>}
+
+    {dialog && <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-3" style={{background:'rgba(0,0,0,.55)',backdropFilter:'blur(3px)'}} onClick={() => setDialog(null)}>
+      <div className="w-full max-w-md rounded-3xl p-5 shadow-2xl" style={{background:'var(--card)',color:'var(--text)'}} onClick={e=>e.stopPropagation()}>
+        <div className="flex items-center gap-3 mb-4"><div className="w-10 h-10 rounded-2xl flex items-center justify-center text-lg" style={{background:'var(--soft)',color:'var(--accent)'}}>{dialog.kind==='board'?'▤':'☷'}</div><div className="flex-1"><div className="font-bold text-lg">{dialog.mode==='add'?'Buat':'Ubah'} {dialog.kind==='board'?'Papan':'Kolom'}</div><div className="text-xs mt-0.5" style={{color:'var(--muted)'}}>{dialog.kind==='board'?'Atur ruang kerja untuk mengelompokkan tugas.':'Beri nama tahap alur pengerjaan tugas.'}</div></div><button onClick={()=>setDialog(null)} className="w-8 h-8 rounded-full" style={{background:'var(--soft)'}}>✕</button></div>
+        <label className="text-xs font-semibold">Nama {dialog.kind==='board'?'papan':'kolom'}</label>
+        <input autoFocus value={dialogValue} onChange={e=>setDialogValue(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')submitManageDialog();}} placeholder={dialog.kind==='board'?'Contoh: Proyek Pribadi':'Contoh: Menunggu'} className="w-full rounded-xl p-3 mt-1 mb-4 text-sm outline-none" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} />
+        <div className="flex gap-2"><button onClick={()=>setDialog(null)} className="flex-1 py-3 rounded-xl text-sm font-semibold" style={{background:'var(--soft)',color:'var(--text)'}}>Batal</button><button onClick={submitManageDialog} disabled={!dialogValue.trim()} className="flex-1 py-3 rounded-xl text-sm font-bold disabled:opacity-40" style={{background:'var(--accent)',color:'var(--accent-text)'}}>Simpan</button></div>
+      </div>
+    </div>}
+
+
+  </div>;
+}
+
 /* ============================================================
    APP
    ============================================================ */
 function App() {
   const [tab, setTab] = useState('beranda');
   const [amal, setAmal] = useState(() => loadLS(LS_AMAL, []));
+  const [trellaData, setTrellaData] = useState(() => normalizeTrella(loadLS(LS_TRELLA, null)));
+  const [trellaSettingsOpen, setTrellaSettingsOpen] = useState(false);
+  const [trellaSearchOpen, setTrellaSearchOpen] = useState(false);
+  const [trellaFilter, setTrellaFilter] = useState('');
 
   // records: { [amalId]: { [periodeKey]: { checked, catatan, bonus, tanggalCheck, tanggalUpdate } } }
   const [records, setRecords] = useState(() => {
@@ -2575,6 +2970,7 @@ function App() {
 
   useEffect(() => { saveLS(LS_AMAL, amal); }, [amal]);
   useEffect(() => { saveLS(LS_RECORDS, records); }, [records]);
+  useEffect(() => { saveLS(LS_TRELLA, trellaData); }, [trellaData]);
 
   useEffect(() => {
     if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
@@ -2762,10 +3158,10 @@ function App() {
 
   const handleResetAll = () => {
     setSidebarOpen(false);
-    if (!window.confirm('Hapus SEMUA data aplikasi ini (amal, progres, catatan, dan rencana kalender) dari perangkat ini? Sebaiknya Export dulu sebagai cadangan.')) return;
+    if (!window.confirm('Hapus SEMUA data aplikasi ini (amal, progres, catatan, rencana kalender, dan Trella) dari perangkat ini? Sebaiknya Export dulu sebagai cadangan.')) return;
     if (!window.confirm('Yakin? Data yang dihapus tidak bisa dikembalikan kecuali kamu punya file hasil Export.')) return;
     try {
-      [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_RENCANA].forEach(k => localStorage.removeItem(k));
+      [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_RENCANA, LS_TRELLA].forEach(k => localStorage.removeItem(k));
       setToast({ type: 'ok', msg: 'Semua data berhasil dihapus. Memuat ulang...' });
       setTimeout(() => window.location.reload(), 1500);
     } catch (err) {
@@ -2854,6 +3250,11 @@ function App() {
           onPrevDay={() => setDayOffset(o => o - 1)}
           onToday={() => setDayOffset(0)}
           onNextDay={() => setDayOffset(o => o + 1)}
+          onTrellaToggleSidebar={() => setTrellaSettingsOpen(v => !v)}
+          trellaSearchOpen={trellaSearchOpen}
+          onTrellaToggleSearch={() => setTrellaSearchOpen(v => !v)}
+          trellaFilter={trellaFilter}
+          onTrellaFilterChange={setTrellaFilter}
         />
 
         {tab === 'beranda' ? (
@@ -2871,7 +3272,9 @@ function App() {
             onOpenFull={setFullView}
           />
         ) : tab === 'kalender' ? (
-          <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} />
+          <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} trellaBoards={trellaData.boards} />
+        ) : tab === 'trella' ? (
+          <Trella data={trellaData} onChange={setTrellaData} settingsOpen={trellaSettingsOpen} onCloseSettings={() => setTrellaSettingsOpen(false)} filter={trellaFilter} />
         ) : (
           <TabKelola
             simDate={simDate}
