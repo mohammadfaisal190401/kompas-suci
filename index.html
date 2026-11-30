@@ -77,6 +77,44 @@ const dcOf = a => !!a.defaultChecked && a.sifat !== 'lazim';
 const nilaiLabel = a => isHaqiqi(a) ? fmtNum(a.nilai, 4) : '+' + fmtNum(a.nilai, 4) + ' / −' + fmtNum(nilaiDosa(a), 4);
 const sifatLabel = a => SIFAT_INFO[a.sifat].label + (hasHaqiqi(a) && isHaqiqi(a) ? ' Haqiqi' : '');
 
+/* ---- Riwayat versi pengaturan amal ----
+   amal.versi = [{ mulai: <kunci periode>, sifat, nilai, haqiqi, nilaiDosa, defaultChecked, deadline* }]
+   Versi berlaku untuk periode dengan kunci >= mulai. Amal tanpa `versi` = satu versi sejak awal.
+   Field di level atas amal selalu mencerminkan versi terbaru. */
+const VERSI_FIELDS = ['sifat', 'nilai', 'haqiqi', 'nilaiDosa', 'defaultChecked', 'deadlineDay', 'deadlineDate', 'deadlineMonth'];
+function verAt(a, pk) {
+  const vs = a.versi;
+  if (!Array.isArray(vs) || vs.length === 0) return a;
+  let pick = vs[0];
+  for (let i = 0; i < vs.length; i++) { if (vs[i].mulai <= pk) pick = vs[i]; }
+  const base = { ...a };
+  VERSI_FIELDS.forEach(f => { delete base[f]; });
+  return { ...base, ...pick };
+}
+function shiftPeriodKey(a, pk, n) {
+  if (a.periode === 'harian') { const d = fromKey(pk); d.setDate(d.getDate() + n); return toKey(d); }
+  if (a.periode === 'mingguan') { const d = fromKey(pk); d.setDate(d.getDate() + 7 * n); return toKey(d); }
+  if (a.periode === 'bulanan') {
+    const [y, m] = pk.split('-').map(Number);
+    const d = new Date(y, m - 1 + n, 1);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  }
+  return String(Number(pk) + n);
+}
+function periodKeyLabel(periode, pk) {
+  if (periode === 'harian') return formatDateFull(fromKey(pk));
+  if (periode === 'mingguan') return 'minggu ' + formatDateFull(fromKey(pk));
+  if (periode === 'bulanan') { const [y, m] = pk.split('-').map(Number); return BULAN_PENDEK[m - 1] + ' ' + y; }
+  return String(pk);
+}
+// Tanda tangan pengaturan yang memengaruhi skor/deadline (untuk mendeteksi apakah ada perubahan nyata)
+const versiSig = v => JSON.stringify([
+  v.sifat, Number(v.nilai), isHaqiqi(v), Number(nilaiDosa(v)), !!v.defaultChecked,
+  v.periode === 'mingguan' ? Number(v.deadlineDay ?? 6) : null,
+  v.periode === 'bulanan' ? Number(v.deadlineDate ?? 28) : null,
+  v.periode === 'tahunan' ? [Number(v.deadlineMonth ?? 12), Number(v.deadlineDate ?? 31)] : null,
+]);
+
 const BULAN_PENDEK = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
 const HARI_PENDEK = ['Min','Sen','Sel','Rab','Kam','Jum','Sab'];
 
@@ -131,8 +169,9 @@ function computeConsistency(a, records, now) {
   const keys = getAllPeriodKeys(a, now);
   let n = 0;
   for (let i = keys.length - 1; i >= 0; i--) {
-    if (isSuccess(a, records[a.id]?.[keys[i]])) n++;
-    else if (i === keys.length - 1 && getDeadlineDate(a, keys[i]) >= now) continue;
+    const v = verAt(a, keys[i]);
+    if (isSuccess(v, records[a.id]?.[keys[i]])) n++;
+    else if (i === keys.length - 1 && getDeadlineDate(v, keys[i]) >= now) continue;
     else break;
   }
   return n;
@@ -142,8 +181,9 @@ function computeBestStreak(a, records, now) {
   const keys = getAllPeriodKeys(a, now);
   let best = 0, run = 0;
   for (let i = 0; i < keys.length; i++) {
-    if (isSuccess(a, records[a.id]?.[keys[i]])) { run++; if (run > best) best = run; }
-    else if (i === keys.length - 1 && getDeadlineDate(a, keys[i]) >= now) continue;
+    const v = verAt(a, keys[i]);
+    if (isSuccess(v, records[a.id]?.[keys[i]])) { run++; if (run > best) best = run; }
+    else if (i === keys.length - 1 && getDeadlineDate(v, keys[i]) >= now) continue;
     else run = 0;
   }
   return best;
@@ -234,10 +274,11 @@ function computeEntries(amalList, records, now = new Date()) {
     const keys = getAllPeriodKeys(amal, now);
     keys.forEach(pk => {
       const record = records[amal.id]?.[pk];
-      const checked = effChecked(amal, record);
+      const v = verAt(amal, pk);
+      const checked = effChecked(v, record);
       const bonus = record?.bonus || 0;
-      const deadline = getDeadlineDate(amal, pk);
-      const nilai = computeScore(amal.sifat, amal.nilai, checked, bonus, dcOf(amal), nilaiDosa(amal));
+      const deadline = getDeadlineDate(v, pk);
+      const nilai = computeScore(v.sifat, v.nilai, checked, bonus, dcOf(v), nilaiDosa(v));
       entries.push({
         amalId: amal.id,
         periodeKey: pk,
@@ -247,7 +288,7 @@ function computeEntries(amalList, records, now = new Date()) {
         bonus,
         catatan: record?.catatan || '',
         nilai,
-        sifat: amal.sifat,
+        sifat: v.sifat,
         nama: amal.nama,
       });
     });
@@ -659,13 +700,14 @@ function buildDayMap(amalList, records, simDate) {
       const r = recs[pk];
       if (!r && a.periode !== 'harian') return;
       if (a.periode === 'harian' && pk > todayKey) return;
-      const checked = effChecked(a, r);
+      const v = verAt(a, pk);
+      const checked = effChecked(v, r);
       const k = a.periode === 'harian' ? pk : (checked ? (r.tanggalCheck || r.tanggalUpdate) : r.tanggalUpdate);
       if (!k) return;
-      const strict = a.defaultChecked || a.sifat === 'wajib' || a.sifat === 'sunah' || a.sifat === 'lazim';
+      const strict = v.defaultChecked || v.sifat === 'wajib' || v.sifat === 'sunah' || v.sifat === 'lazim';
       const missed = a.periode === 'harian' && pk < todayKey && !checked && strict;
       if (!(checked || missed || getNotes(r).length)) return;
-      (map[k] = map[k] || []).push({ amal: a, periodeKey: pk, record: r, checked, missed });
+      (map[k] = map[k] || []).push({ amal: v, periodeKey: pk, record: r, checked, missed });
     });
   });
   return map;
@@ -1202,7 +1244,7 @@ function SidebarItem({ icon, label, onClick, active }) {
 /* ============================================================
    KOMPONEN: FORM AMAL (tambah/edit template amal)
    ============================================================ */
-function AmalForm({ initial, onSave, onCancel }) {
+function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
   const [nama, setNama] = useState(initial?.nama || '');
   const [sifat, setSifat] = useState(initial?.sifat || 'wajib');
   const [nilai, setNilai] = useState(initial?.nilai ?? 1);
@@ -1214,6 +1256,7 @@ function AmalForm({ initial, onSave, onCancel }) {
   const [deadlineMonth, setDeadlineMonth] = useState(initial?.deadlineMonth ?? 12);
   const [defaultChecked, setDefaultChecked] = useState(!!initial?.defaultChecked);
   const [dcTouched, setDcTouched] = useState(!!initial);
+  const [mulai, setMulai] = useState('berikutnya');
 
   const submit = () => {
     if (!nama.trim()) { alert('Nama amal wajib diisi'); return; }
@@ -1222,6 +1265,7 @@ function AmalForm({ initial, onSave, onCancel }) {
     const separate = hasHaqiqi({ sifat }) && !haqiqi;
     const nd = Number(dosa);
     if (separate && (!nd || nd <= 0)) { alert('Nilai dosa harus > 0'); return; }
+    if (initial && mulai === 'koreksi' && !window.confirm('Koreksi akan mengubah skor SELURUH riwayat amal ini, termasuk periode yang sudah lewat. Lanjutkan?')) return;
     onSave({
       nama: nama.trim(),
       sifat,
@@ -1233,7 +1277,7 @@ function AmalForm({ initial, onSave, onCancel }) {
       deadlineDate: Number(deadlineDate),
       deadlineMonth: Number(deadlineMonth),
       defaultChecked,
-    });
+    }, initial ? mulai : undefined);
   };
 
   return (
@@ -1301,7 +1345,7 @@ function AmalForm({ initial, onSave, onCancel }) {
           <span>
             <span className="block text-sm font-semibold">Tercentang secara default</span>
             <span className="block text-[10px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
-              Cocok untuk amal "tidak melakukan sesuatu" (makruh/haram/mahdzur): dianggap berhasil sejak awal periode dan baru gagal jika centang dihapus. Mengubahnya pada amal lama mengubah arti centang di data lama.
+              Cocok untuk amal "tidak melakukan sesuatu" (makruh/haram/mahdzur): dianggap berhasil sejak awal periode dan baru gagal jika centang dihapus. Pada amal yang sudah ada, perubahan hanya berlaku sesuai pilihan "Berlaku mulai" di bagian bawah form.
             </span>
           </span>
         </label>
@@ -1337,13 +1381,20 @@ function AmalForm({ initial, onSave, onCancel }) {
         )}
 
         <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Periode</label>
-        <div className="grid grid-cols-4 gap-1.5 mb-3">
+        {initial && (
+          <div className="text-[10px] mb-1.5 leading-snug" style={{ color: 'var(--muted)' }}>
+            Periode hanya bisa dipilih saat mendaftarkan amal.
+          </div>
+        )}
+        <div className="grid grid-cols-4 gap-1.5 mb-3" style={initial ? { opacity: 0.5 } : undefined}>
           {['harian','mingguan','bulanan','tahunan'].map(p => (
-            <button key={p} onClick={() => setPeriode(p)}
+            <button key={p} onClick={() => { if (!initial) setPeriode(p); }}
+                    disabled={!!initial}
                     className="py-2 rounded-xl text-xs font-semibold transition active:scale-95"
                     style={{
                       background: periode === p ? 'var(--accent)' : 'var(--soft)',
                       color: periode === p ? 'var(--accent-text)' : 'var(--text)',
+                      cursor: initial ? 'not-allowed' : 'pointer',
                     }}>
               {p.charAt(0).toUpperCase() + p.slice(1)}
             </button>
@@ -1395,6 +1446,32 @@ function AmalForm({ initial, onSave, onCancel }) {
                 placeholder="Tanggal"
                 className="w-full px-3 py-2.5 rounded-xl text-sm"
                 style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+            </div>
+          </div>
+        )}
+
+        {initial && (
+          <div className="mb-3">
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Berlaku mulai</label>
+            <div className="space-y-1.5">
+              {[
+                ['berikutnya', 'Periode berikutnya', 'Mulai ' + (periodeInfo ? periodeInfo.next : '') + '. Riwayat lama tidak berubah.'],
+                ['ini', 'Periode ini', 'Mulai ' + (periodeInfo ? periodeInfo.now : '') + '. Periode sebelumnya tidak berubah; progres periode ini dihitung dengan pengaturan baru.'],
+                ['koreksi', 'Koreksi seluruh riwayat', 'Mengganti pengaturan di semua periode amal ini, termasuk yang sudah lewat. Hanya untuk salah input dari awal.'],
+              ].map(([k, l, d]) => (
+                <button key={k} onClick={() => setMulai(k)}
+                        className="w-full text-left p-2.5 rounded-xl transition active:scale-[.99]"
+                        style={{
+                          background: 'var(--soft)',
+                          border: '1.5px solid ' + (mulai === k ? (k === 'koreksi' ? 'var(--neg)' : 'var(--accent)') : 'transparent'),
+                        }}>
+                  <span className="block text-xs font-bold"
+                        style={{ color: mulai === k ? (k === 'koreksi' ? 'var(--neg)' : 'var(--accent)') : 'var(--text)' }}>
+                    {(mulai === k ? '● ' : '○ ') + l}
+                  </span>
+                  <span className="block text-[10px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>{d}</span>
+                </button>
+              ))}
             </div>
           </div>
         )}
@@ -1703,7 +1780,8 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
     if (mode === 'all') return allAmal;
     return allAmal.filter(a => a.id === amalId);
   }, [mode, amalId, allAmal]);
-  const amalObj = mode === 'single' ? allAmal.find(a => a.id === amalId) : null;
+  const amalRaw = mode === 'single' ? allAmal.find(a => a.id === amalId) : null;
+  const amalObj = amalRaw ? verAt(amalRaw, getCurrentPeriodKey(amalRaw, simDate)) : null;
 
   const buildPeriod = (list) => {
     const entries = computeEntries(list, records, simDate);
@@ -2372,7 +2450,7 @@ function TabBeranda({
 /* ============================================================
    KOMPONEN: TAB KELOLA
    ============================================================ */
-function TabKelola({ amal, onAdd, onEdit, onDelete }) {
+function TabKelola({ amal, onAdd, onEdit, onDelete, simDate }) {
   return (
     <div>
       <div className="rounded-3xl p-4 mb-4"
@@ -2408,6 +2486,15 @@ function TabKelola({ amal, onAdd, onEdit, onDelete }) {
                         {a.periode + ' · ' + nilaiLabel(a) + ' poin'}
                       </span>
                     </div>
+                    {(() => {
+                      const cur = getCurrentPeriodKey(a, simDate);
+                      const nxt = Array.isArray(a.versi) ? a.versi.find(v => v.mulai > cur) : null;
+                      return nxt ? (
+                        <div className="text-[10px] mt-0.5" style={{ color: 'var(--accent)' }}>
+                          {'Perubahan berlaku mulai ' + periodKeyLabel(a.periode, nxt.mulai)}
+                        </div>
+                      ) : null;
+                    })()}
                   </div>
                   <div className="flex flex-col gap-1 shrink-0">
                     <button onClick={() => onEdit(a)}
@@ -2504,20 +2591,23 @@ function App() {
     const items = [];
     amal.filter(a => a.active !== false).forEach(a => {
       const pk = getCurrentPeriodKey(a, simDate);
-      const deadline = getDeadlineDate(a, pk);
+      const v = verAt(a, pk);
+      const deadline = getDeadlineDate(v, pk);
       const record = records[a.id]?.[pk];
       items.push({
-        amal: a,
+        amal: v,
         periodeKey: pk,
         deadline,
         record,
-        checked: effChecked(a, record),
+        checked: effChecked(v, record),
         consistency: computeConsistency(a, records, simDate),
         bestConsistency: computeBestStreak(a, records, simDate),
       });
     });
     return items;
   }, [amal, records, simDate]);
+
+  const amalNow = useMemo(() => amal.map(a => verAt(a, getCurrentPeriodKey(a, simDate))), [amal, simDate]);
 
   const summary = useMemo(() => {
     const entries = computeEntries(amal, records, simDate);
@@ -2620,7 +2710,7 @@ function App() {
     const existing = next[amalId][periodeKey] || {};
     next[amalId][periodeKey] = {
       ...existing,
-      checked: typeof existing.checked === 'boolean' ? existing.checked : !!amalObj?.defaultChecked,
+      checked: typeof existing.checked === 'boolean' ? existing.checked : !!(amalObj ? verAt(amalObj, periodeKey) : null)?.defaultChecked,
       catatanItems,
       // Pertahankan field lama agar kompatibel dengan tampilan/versi sebelumnya.
       catatan: catatanItems[0]?.content || '',
@@ -2685,11 +2775,35 @@ function App() {
 
   const toggleExpand = (id) => setExpandedAmals(prev => ({ ...prev, [id]: !prev[id] }));
 
-  const openPopup = (amalObj, periodeKey) => setPopupTarget({ amal: amalObj, periodeKey });
+  const openPopup = (amalObj, periodeKey) => {
+    const raw = amal.find(x => x.id === amalObj.id) || amalObj;
+    setPopupTarget({ amal: verAt(raw, periodeKey), periodeKey });
+  };
 
-  const handleSaveAmal = (data) => {
+  const handleSaveAmal = (data, mulai) => {
     if (editingAmal) {
-      setAmal(prev => prev.map(a => a.id === editingAmal.id ? { ...a, ...data } : a));
+      setAmal(prev => prev.map(a => {
+        if (a.id !== editingAmal.id) return a;
+        const curPk = getCurrentPeriodKey(a, simDate);
+        const cur = verAt(a, curPk);
+        const vf = {};
+        VERSI_FIELDS.forEach(f => { if (data[f] !== undefined) vf[f] = data[f]; });
+        // Koreksi: ganti pengaturan di seluruh riwayat amal ini (riwayat versi dihapus)
+        if (mulai === 'koreksi') {
+          const next = { ...a, nama: data.nama, ...vf };
+          delete next.versi;
+          return next;
+        }
+        // Tidak ada perubahan pengaturan nyata: cukup perbarui nama
+        if (versiSig({ ...cur, ...vf }) === versiSig(cur)) return { ...a, nama: data.nama };
+        // Versi baru berlaku ke depan; periode (harian/mingguan/...) tidak pernah diubah lewat edit
+        const K = mulai === 'ini' ? curPk : shiftPeriodKey(a, curPk, 1);
+        const base = Array.isArray(a.versi) && a.versi.length
+          ? a.versi
+          : [{ mulai: '', ...Object.fromEntries(VERSI_FIELDS.filter(f => a[f] !== undefined).map(f => [f, a[f]])) }];
+        const versi = base.filter(v => v.mulai < K).concat({ mulai: K, ...vf });
+        return { ...a, nama: data.nama, ...vf, versi };
+      }));
     } else {
       const newAmal = {
         id: 'amal_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
@@ -2760,7 +2874,8 @@ function App() {
           <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} />
         ) : (
           <TabKelola
-            amal={amal}
+            simDate={simDate}
+            amal={amalNow}
             onAdd={openAddForm}
             onEdit={(a) => { setEditingAmal(a); setShowForm(true); }}
             onDelete={handleDeleteAmal}
@@ -2771,6 +2886,10 @@ function App() {
       {showForm && (
         <AmalForm
           initial={editingAmal}
+          periodeInfo={editingAmal ? {
+            now: periodKeyLabel(editingAmal.periode, getCurrentPeriodKey(editingAmal, simDate)),
+            next: periodKeyLabel(editingAmal.periode, shiftPeriodKey(editingAmal, getCurrentPeriodKey(editingAmal, simDate), 1)),
+          } : null}
           onSave={handleSaveAmal}
           onCancel={() => { setShowForm(false); setEditingAmal(null); }}
         />
