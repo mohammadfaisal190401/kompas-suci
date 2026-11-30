@@ -137,6 +137,17 @@ function computeConsistency(a, records, now) {
   }
   return n;
 }
+// Rekor terbaik: rangkaian periode berturut-turut tanpa bolong yang pernah dicapai
+function computeBestStreak(a, records, now) {
+  const keys = getAllPeriodKeys(a, now);
+  let best = 0, run = 0;
+  for (let i = 0; i < keys.length; i++) {
+    if (isSuccess(a, records[a.id]?.[keys[i]])) { run++; if (run > best) best = run; }
+    else if (i === keys.length - 1 && getDeadlineDate(a, keys[i]) >= now) continue;
+    else run = 0;
+  }
+  return best;
+}
 function computeScore(sifat, nilai, checked, bonus = 0, dc = false, dosa = nilai) {
   let base;
   if (dc && (sifat === 'makruh' || sifat === 'haram' || sifat === 'mahdzur')) {
@@ -331,10 +342,186 @@ function ArahChart({ data, height = 180 }) {
   );
 }
 
+const SERIES_COLORS = ['#4f46e5','#10b981','#f59e0b','#e11d48','#0ea5e9','#a855f7','#ea580c','#14b8a6','#84cc16','#ec4899'];
+
+// series: [{ id, nama, color, data: [{date,label?,cumScore}], change? }]
+function MultiArahChart({ series, height = 180 }) {
+  const valid = (series || []).filter(s => s.data && s.data.length >= 2);
+  const emptyBox = (msg) => (
+    <div className="flex items-center justify-center text-xs text-center px-4"
+         style={{ color: 'var(--muted)', height }}>{msg}</div>
+  );
+  if (!valid.length) return emptyBox('Belum cukup data untuk grafik.');
+  if (valid.every(s => s.data.every(d => d.cumScore === 0))) return emptyBox('Belum ada aktivitas pada periode ini.');
+
+  const w = 500, hh = height, pad = { l: 36, r: 12, t: 12, b: 24 };
+  const innerW = w - pad.l - pad.r;
+  const innerH = hh - pad.t - pad.b;
+  const all = valid.flatMap(s => s.data.map(d => d.cumScore));
+  const minY = Math.min(0, ...all);
+  const maxY = Math.max(0, ...all);
+  const rangeY = (maxY - minY) || 1;
+  const base = valid[0].data;
+  const xAt = (i, n) => pad.l + (i / (n - 1)) * innerW;
+  const yAt = v => pad.t + innerH - ((v - minY) / rangeY) * innerH;
+  const zeroY = yAt(0);
+  const labelAt = (d) => d.label || formatDateShort(fromKey(d.date));
+  const showAllLabels = base.length <= 12;
+
+  return (
+    <div>
+      <svg viewBox={`0 0 ${w} ${hh}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+        {minY < 0 && maxY > 0 && (
+          <line x1={pad.l} y1={zeroY} x2={w - pad.r} y2={zeroY} stroke="var(--line)" strokeDasharray="3 3" />
+        )}
+        {valid.map(s => {
+          const n = s.data.length;
+          const d = s.data.map((pt, i) => (i === 0 ? 'M' : 'L') + xAt(i, n).toFixed(1) + ',' + yAt(pt.cumScore).toFixed(1)).join(' ');
+          const lastPt = s.data[n - 1];
+          return (
+            <g key={s.id}>
+              <path d={d} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+              <circle cx={xAt(n - 1, n)} cy={yAt(lastPt.cumScore)} r="3.5" fill={s.color} />
+            </g>
+          );
+        })}
+        <text x={pad.l - 4} y={pad.t + 8} textAnchor="end" fontSize="9" fill="var(--muted)">{fmtNum(maxY)}</text>
+        {minY < 0 && (
+          <text x={pad.l - 4} y={pad.t + innerH} textAnchor="end" fontSize="9" fill="var(--muted)">{fmtNum(minY)}</text>
+        )}
+        {showAllLabels ? (
+          base.map((pt, i) => (
+            <text key={i} x={xAt(i, base.length)} y={hh - 6}
+                  textAnchor={i === 0 ? 'start' : i === base.length - 1 ? 'end' : 'middle'}
+                  fontSize="8" fill="var(--muted)">{labelAt(pt)}</text>
+          ))
+        ) : (
+          <>
+            <text x={pad.l} y={hh - 6} textAnchor="start" fontSize="9" fill="var(--muted)">{labelAt(base[0])}</text>
+            <text x={w - pad.r} y={hh - 6} textAnchor="end" fontSize="9" fill="var(--muted)">{labelAt(base[base.length - 1])}</text>
+          </>
+        )}
+      </svg>
+      <div className="mt-2 space-y-1">
+        {valid.map(s => {
+          const last = s.data[s.data.length - 1].cumScore;
+          return (
+            <div key={s.id} className="flex items-center gap-2 text-[11px]">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: s.color }} />
+              <span className="flex-1 min-w-0 truncate font-semibold">{s.nama}</span>
+              {typeof s.change === 'number' && (
+                <span style={{ color: s.change > 0 ? 'var(--pos)' : s.change < 0 ? 'var(--neg)' : 'var(--muted)' }}>
+                  {'Δ ' + (s.change >= 0 ? '+' : '') + fmtNum(s.change)}
+                </span>
+              )}
+              <span className="font-bold" style={{ color: last > 0 ? 'var(--pos)' : last < 0 ? 'var(--neg)' : 'var(--muted)' }}>
+                {(last >= 0 ? '+' : '') + fmtNum(last)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Saklar tampilan grafik: Total semua amal / Per amal
+function ViewModeToggle({ value, onChange }) {
+  return (
+    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl mb-3" style={{ background: 'var(--soft)' }}>
+      {[['total', 'Total'], ['per', 'Per Amal']].map(([k, l]) => (
+        <button key={k} onClick={() => onChange(k)}
+                className="py-1.5 rounded-lg text-xs font-semibold transition active:scale-95"
+                style={{
+                  background: value === k ? 'var(--accent)' : 'transparent',
+                  color: value === k ? 'var(--accent-text)' : 'var(--text)',
+                }}>{l}</button>
+      ))}
+    </div>
+  );
+}
+
 /* ============================================================
    KALENDER: DATA HARI BESAR & UTIL
    ============================================================ */
 const LS_RENCANA = 'kalender-catatan-v1'; // data "rencana" dari kalender (terpisah dari catatan amal)
+
+/* ============================================================
+   BACKUP: EKSPOR / IMPOR DATA
+   ============================================================ */
+const BACKUP_KEYS = [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_THEME, LS_RENCANA];
+const fmtDMY = d => String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear();
+function periodKeyToDate(pk) {
+  const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(String(pk));
+  if (!m) return null;
+  return new Date(Number(m[1]), m[2] ? Number(m[2]) - 1 : 0, m[3] ? Number(m[3]) : 1);
+}
+function buildBackup() {
+  const data = {};
+  BACKUP_KEYS.forEach(k => {
+    const raw = localStorage.getItem(k);
+    if (raw === null) return;
+    try { data[k] = JSON.parse(raw); } catch { data[k] = raw; }
+  });
+  const dates = [];
+  (Array.isArray(data[LS_AMAL]) ? data[LS_AMAL] : []).forEach(a => {
+    const d = a && a.createdAt ? new Date(a.createdAt) : null;
+    if (d && !isNaN(d)) dates.push(startOfDay(d));
+  });
+  const rec = data[LS_RECORDS];
+  if (rec && typeof rec === 'object') {
+    Object.keys(rec).forEach(id => Object.keys(rec[id] || {}).forEach(pk => { const d = periodKeyToDate(pk); if (d) dates.push(d); }));
+  }
+  (Array.isArray(data[LS_RENCANA]) ? data[LS_RENCANA] : []).forEach(n => {
+    const d = n && n.tanggal ? periodKeyToDate(n.tanggal) : null;
+    if (d) dates.push(d);
+  });
+  const today = startOfDay(new Date());
+  let dari = dates.length ? new Date(Math.min(...dates)) : today;
+  if (dari > today) dari = today;
+  return {
+    backup: { app: 'kompas', versi: 1, diekspor: new Date().toISOString(), periode: { dari: toKey(dari), sampai: toKey(today) }, data },
+    fileName: 'life_periode_' + fmtDMY(dari) + '_sampai_' + fmtDMY(today) + '.json',
+  };
+}
+function downloadBackup() {
+  const { backup, fileName } = buildBackup();
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fileName;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return fileName;
+}
+function parseBackup(text) {
+  let obj;
+  try { obj = JSON.parse(text); } catch { throw new Error('File bukan JSON yang valid.'); }
+  if (!obj || obj.app !== 'kompas' || !obj.data || typeof obj.data !== 'object') throw new Error('File ini bukan cadangan data Kompas.');
+  const d = obj.data;
+  if (!(LS_AMAL in d) && !(LS_RECORDS in d)) throw new Error('File tidak berisi data amal.');
+  if (LS_AMAL in d && !Array.isArray(d[LS_AMAL])) throw new Error('Format data amal tidak valid.');
+  if (LS_RECORDS in d && (!d[LS_RECORDS] || typeof d[LS_RECORDS] !== 'object' || Array.isArray(d[LS_RECORDS]))) throw new Error('Format data progres tidak valid.');
+  if (LS_RENCANA in d && !Array.isArray(d[LS_RENCANA])) throw new Error('Format data rencana tidak valid.');
+  if (LS_THEME in d && !['auto', 'light', 'dark'].includes(d[LS_THEME])) throw new Error('Format tema tidak valid.');
+  return {
+    data: d,
+    amalCount: Array.isArray(d[LS_AMAL]) ? d[LS_AMAL].length : 0,
+    periode: obj.periode || null,
+  };
+}
+function applyBackup(data) {
+  const prev = BACKUP_KEYS.map(k => [k, localStorage.getItem(k)]);
+  try {
+    BACKUP_KEYS.forEach(k => {
+      if (k in data) localStorage.setItem(k, JSON.stringify(data[k]));
+      else if (k !== LS_THEME) localStorage.removeItem(k);
+    });
+  } catch (err) {
+    prev.forEach(([k, v]) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} });
+    throw err;
+  }
+}
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const HARI = ["Minggu","Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"];
 
@@ -1510,6 +1697,7 @@ function AmalToast({ toast, onDismiss }) {
 function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onManage }) {
   const [periodType, setPeriodType] = useState('bulan');
   const [offset, setOffset] = useState(0);
+  const [viewMode, setViewMode] = useState('total');
 
   const amalList = useMemo(() => {
     if (mode === 'all') return allAmal;
@@ -1517,8 +1705,8 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
   }, [mode, amalId, allAmal]);
   const amalObj = mode === 'single' ? allAmal.find(a => a.id === amalId) : null;
 
-  const { points, title, subtitle } = useMemo(() => {
-    const entries = computeEntries(amalList, records, simDate);
+  const buildPeriod = (list) => {
+    const entries = computeEntries(list, records, simDate);
     const deltasByDate = groupDeltasByDate(entries, toKey(simDate));
 
     if (periodType === 'minggu') {
@@ -1598,7 +1786,14 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
       title: 'Tahunan',
       subtitle: String(y),
     };
-  }, [periodType, offset, simDate, records, amalList]);
+  };
+  const { points, title, subtitle } = useMemo(() => buildPeriod(amalList), [periodType, offset, simDate, records, amalList]);
+  const perSeries = useMemo(() => (mode === 'all' && viewMode === 'per')
+    ? allAmal.map((a, i) => {
+        const pts = buildPeriod([a]).points;
+        return { id: a.id, nama: a.nama, color: SERIES_COLORS[i % SERIES_COLORS.length], data: pts, change: round4(pts.reduce((sum, pt) => sum + (pt.delta || 0), 0)) };
+      })
+    : null, [mode, viewMode, periodType, offset, simDate, records, allAmal]);
 
   const stats = useMemo(() => {
     const netInPeriod = round4(points.reduce((s, p) => s + (p.delta || 0), 0));
@@ -1667,7 +1862,13 @@ function FullDataView({ mode, amalId, allAmal, records, simDate, onClose, onMana
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <div className="rounded-3xl p-4" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
-          <ArahChart data={points} height={220} />
+          {mode === 'all' && <ViewModeToggle value={viewMode} onChange={setViewMode} />}
+          {perSeries
+            ? <MultiArahChart series={perSeries} height={220} />
+            : <ArahChart data={points} height={220} />}
+          {perSeries && (
+            <div className="text-[10px] mt-3" style={{ color: 'var(--muted)' }}>Ringkasan di bawah adalah total semua amal.</div>
+          )}
           <div className="grid grid-cols-2 gap-2 mt-4">
             <div className="rounded-xl p-2.5" style={{ background: 'var(--soft)' }}>
               <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Perubahan Periode</div>
@@ -1713,6 +1914,14 @@ function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData,
     (Array.isArray(record.catatanItems) && record.catatanItems.length > 0)
   );
   const currentDelta = computeScore(a.sifat, a.nilai, isDone, isDone ? (record.bonus || 0) : 0, dc, nilaiDosa(a));
+  const cons = item.consistency || 0;
+  const bestCons = Math.max(item.bestConsistency || 0, cons);
+  const consUnit = SATUAN_PERIODE[a.periode] || 'periode';
+  const consText = cons > 0
+    ? 'Konsistensi: ' + cons + ' ' + consUnit + (bestCons > cons ? ' · Rekor: ' + bestCons + ' ' + consUnit : ' · 🔥 Rekor tertinggi')
+    : (bestCons > 0
+        ? 'Konsistensi: 0 ' + consUnit + ' · Rekor terbaikmu ' + bestCons + ' ' + consUnit + '. Ayo mulai lagi, kamu pernah bisa! 💪'
+        : 'Konsistensi: 0 ' + consUnit + ' · Ayo mulai! 💪');
 
   return (
     <div className="rounded-2xl overflow-hidden mb-2"
@@ -1749,8 +1958,8 @@ function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData,
             <span>{nilaiLabel(a)} poin</span>
           </div>
           <div className="text-[10px] mt-0.5 font-semibold"
-               style={{ color: (item.consistency || 0) > 0 ? 'var(--pos)' : 'var(--muted)' }}>
-            {'Konsistensi: ' + (item.consistency || 0) + ' ' + (SATUAN_PERIODE[a.periode] || 'periode')}
+               style={{ color: cons > 0 ? 'var(--pos)' : 'var(--accent)' }}>
+            {consText}
           </div>
         </button>
 
@@ -1827,7 +2036,11 @@ function DoneAccordion({ title, tone, items, expandedAmals, onToggleExpand, char
 /* ============================================================
    KOMPONEN: KARTU SKOR KUMULATIF
    ============================================================ */
-function KartuKumulatif({ summary, chartData, onOpenFull }) {
+function KartuKumulatif({ summary, chartData, onOpenFull, amalList = [], chartDataByAmal = {} }) {
+  const [view, setView] = useState('total');
+  const perSeries = amalList.map((a, i) => ({
+    id: a.id, nama: a.nama, color: SERIES_COLORS[i % SERIES_COLORS.length], data: chartDataByAmal[a.id] || [],
+  }));
   return (
     <div className="rounded-3xl p-5 mb-4"
          style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
@@ -1869,9 +2082,12 @@ function KartuKumulatif({ summary, chartData, onOpenFull }) {
 
       <div className="text-[10px] font-semibold uppercase mb-1 tracking-wide"
            style={{ color: 'var(--muted)' }}>
-        Arah 30 Hari · Semua Amal
+        {view === 'per' ? 'Arah 30 Hari · Per Amal' : 'Arah 30 Hari · Semua Amal'}
       </div>
-      <ArahChart data={chartData} height={160} />
+      <ViewModeToggle value={view} onChange={setView} />
+      {view === 'per'
+        ? <MultiArahChart series={perSeries} height={160} />
+        : <ArahChart data={chartData} height={160} />}
 
       <button
         onClick={onOpenFull}
@@ -1888,8 +2104,9 @@ function KartuKumulatif({ summary, chartData, onOpenFull }) {
    ============================================================ */
 function Sidebar({
   open, onClose, onAddAmal, tab, setTab, theme, setTheme,
-  onPrevDay, onToday, onNextDay, simIsToday,
+  onPrevDay, onToday, onNextDay, simIsToday, onExport, onImportFile, onReset,
 }) {
+  const fileRef = useRef(null);
   return (
     <>
       <div
@@ -1969,6 +2186,24 @@ function Sidebar({
                       }}>{l}</button>
             ))}
           </div>
+
+          <h3 className="text-[11px] font-bold uppercase mb-2 mt-5 px-1" style={{ color: 'var(--muted)' }}>Database</h3>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button onClick={onExport}
+                    className="py-2.5 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{ background: 'var(--soft)', color: 'var(--text)' }}>⬇ Export</button>
+            <button onClick={() => fileRef.current && fileRef.current.click()}
+                    className="py-2.5 rounded-xl text-xs font-semibold transition active:scale-95"
+                    style={{ background: 'var(--soft)', color: 'var(--text)' }}>⬆ Import</button>
+          </div>
+          <div className="text-[10px] mt-1.5 px-1 leading-snug" style={{ color: 'var(--muted)' }}>
+            Export menyimpan semua data ke file .json. Import mengganti data di perangkat ini dengan isi file.
+          </div>
+          <input ref={fileRef} type="file" accept=".json,application/json,.txt" className="hidden"
+                 onChange={e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) onImportFile(f); }} />
+          <button onClick={onReset}
+                  className="w-full mt-2 py-2.5 rounded-xl text-xs font-semibold transition active:scale-95"
+                  style={{ background: 'var(--soft)', color: 'var(--neg)', border: '1px solid var(--neg)' }}>🗑 Hapus Semua Data</button>
 
           <div className="mt-8 pt-4 text-center text-[11px]"
                style={{ color: 'var(--muted)', lineHeight: 1.5 }}>
@@ -2056,6 +2291,8 @@ function TabBeranda({
       <KartuKumulatif
         summary={summary}
         chartData={cumulativeChartData}
+        amalList={amal}
+        chartDataByAmal={chartDataByAmal}
         onOpenFull={() => onOpenFull({ mode: 'all' })}
       />
 
@@ -2276,6 +2513,7 @@ function App() {
         record,
         checked: effChecked(a, record),
         consistency: computeConsistency(a, records, simDate),
+        bestConsistency: computeBestStreak(a, records, simDate),
       });
     });
     return items;
@@ -2403,6 +2641,48 @@ function App() {
     return commitRecords(next, 'Amal dibatalkan, progres dikembalikan.', 'Gagal membatalkan progres');
   };
 
+  const handleExport = () => {
+    try {
+      const name = downloadBackup();
+      setToast({ type: 'ok', msg: 'Data berhasil diekspor: ' + name });
+    } catch (err) {
+      setToast({ type: 'error', msg: 'Gagal mengekspor data: ' + (err && err.message ? err.message : err) });
+    }
+    setSidebarOpen(false);
+  };
+
+  const handleImportFile = (file) => {
+    setSidebarOpen(false);
+    const reader = new FileReader();
+    reader.onerror = () => setToast({ type: 'error', msg: 'Gagal membaca file.' });
+    reader.onload = () => {
+      try {
+        const info = parseBackup(String(reader.result));
+        const rentang = info.periode && info.periode.dari && info.periode.sampai ? ' (' + info.periode.dari + ' s/d ' + info.periode.sampai + ')' : '';
+        if (!window.confirm('Impor akan MENGGANTI semua data di perangkat ini dengan isi file: ' + info.amalCount + ' amal' + rentang + '. Lanjutkan?')) return;
+        applyBackup(info.data);
+        setToast({ type: 'ok', msg: 'Data berhasil diimpor. Memuat ulang...' });
+        setTimeout(() => window.location.reload(), 1500);
+      } catch (err) {
+        setToast({ type: 'error', msg: 'Gagal mengimpor data: ' + (err && err.message ? err.message : err) });
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleResetAll = () => {
+    setSidebarOpen(false);
+    if (!window.confirm('Hapus SEMUA data aplikasi ini (amal, progres, catatan, dan rencana kalender) dari perangkat ini? Sebaiknya Export dulu sebagai cadangan.')) return;
+    if (!window.confirm('Yakin? Data yang dihapus tidak bisa dikembalikan kecuali kamu punya file hasil Export.')) return;
+    try {
+      [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_RENCANA].forEach(k => localStorage.removeItem(k));
+      setToast({ type: 'ok', msg: 'Semua data berhasil dihapus. Memuat ulang...' });
+      setTimeout(() => window.location.reload(), 1500);
+    } catch (err) {
+      setToast({ type: 'error', msg: 'Gagal menghapus data: ' + (err && err.message ? err.message : err) });
+    }
+  };
+
   const toggleExpand = (id) => setExpandedAmals(prev => ({ ...prev, [id]: !prev[id] }));
 
   const openPopup = (amalObj, periodeKey) => setPopupTarget({ amal: amalObj, periodeKey });
@@ -2446,6 +2726,9 @@ function App() {
         onToday={() => setDayOffset(0)}
         onNextDay={() => setDayOffset(o => o + 1)}
         simIsToday={simIsToday}
+        onExport={handleExport}
+        onImportFile={handleImportFile}
+        onReset={handleResetAll}
       />
 
       <div className="mx-auto max-w-md min-h-screen px-4 pt-5 pb-8">
