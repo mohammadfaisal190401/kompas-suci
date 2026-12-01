@@ -339,6 +339,7 @@ function ArahChart({ data, height = 180 }) {
     const y = pad.t + innerH - ((d.cumScore - minY) / rangeY) * innerH;
     return { x, y, d };
   });
+
   const lineD = points.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
   const areaD = lineD + ' L' + points[points.length-1].x.toFixed(1) + ',' + (pad.t + innerH) + ' L' + points[0].x.toFixed(1) + ',' + (pad.t + innerH) + ' Z';
   const last = points[points.length-1];
@@ -1466,7 +1467,7 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
                 style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
             </div>
           </div>
-        )}
+        )} 
 
         {initial && (
           <div className="mb-3">

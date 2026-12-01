@@ -67,6 +67,7 @@ const SIFAT_INFO = {
   haram:  { label: 'Haram',  color: 'var(--haram)',  icon: '🚫', desc: 'Dikerjakan −N · Ditinggal +N' },
   lazim:  { label: 'Lazim',  color: 'var(--amal)',   icon: '📌', desc: 'Dikerjakan 0 · Ditinggal −N' },
   mahdzur:{ label: 'Mahdzur',color: 'var(--cuti)',   icon: '⛔', desc: 'Dikerjakan −N · Ditinggal 0' },
+  mubah:  { label: 'Mubah',  color: '#64748b', icon: '⚪', desc: 'Dikerjakan 0 · Ditinggal 0' },
 };
 
 // Mode Haqiqi hanya untuk wajib & haram. Amal lama (tanpa field haqiqi) = Haqiqi (nilai pahala = nilai dosa).
@@ -74,8 +75,8 @@ const hasHaqiqi = a => a.sifat === 'wajib' || a.sifat === 'haram';
 const isHaqiqi = a => !hasHaqiqi(a) || a.haqiqi !== false;
 const nilaiDosa = a => (!isHaqiqi(a) && Number(a.nilaiDosa) > 0) ? Number(a.nilaiDosa) : a.nilai;
 // Mode "ditinggalkan" (centang = berhasil meninggalkan) tidak berlaku untuk lazim
-const dcOf = a => !!a.defaultChecked && a.sifat !== 'lazim';
-const nilaiLabel = a => isHaqiqi(a) ? fmtNum(a.nilai, 4) : '+' + fmtNum(a.nilai, 4) + ' / −' + fmtNum(nilaiDosa(a), 4);
+const dcOf = a => !!a.defaultChecked && a.sifat !== 'lazim' && a.sifat !== 'mubah';
+const nilaiLabel = a => a.sifat === 'mubah' ? '0' : isHaqiqi(a) ? fmtNum(a.nilai, 4) : '+' + fmtNum(a.nilai, 4) + ' / −' + fmtNum(nilaiDosa(a), 4);
 const sifatLabel = a => SIFAT_INFO[a.sifat].label + (hasHaqiqi(a) && isHaqiqi(a) ? ' Haqiqi' : '');
 
 /* ---- Riwayat versi pengaturan amal ----
@@ -161,6 +162,7 @@ function fmtNum(n, dec = 2) {
 function effChecked(a, r) { return typeof r?.checked === 'boolean' ? r.checked : !!a.defaultChecked; }
 // Berhasil = sesuai tujuan amal (default tak tercentang: makruh/haram dianggap berhasil bila tidak dicentang)
 function isSuccess(a, r) {
+  if (a.sifat === 'mubah') return true;
   const c = effChecked(a, r);
   return (!a.defaultChecked && (a.sifat === 'haram' || a.sifat === 'makruh' || a.sifat === 'mahdzur')) ? !c : c;
 }
@@ -190,6 +192,8 @@ function computeBestStreak(a, records, now) {
   return best;
 }
 function computeScore(sifat, nilai, checked, bonus = 0, dc = false, dosa = nilai) {
+  // Mubah selalu netral: tidak menghasilkan pahala maupun dosa, termasuk bonus.
+  if (sifat === 'mubah') return 0;
   let base;
   if (dc && (sifat === 'makruh' || sifat === 'haram' || sifat === 'mahdzur')) {
     // centang = berhasil ditinggalkan
@@ -686,9 +690,9 @@ function getNotes(rec) {
   if (Array.isArray(rec?.catatanItems)) return rec.catatanItems;
   return rec?.catatan?.trim() ? [{ id: 'legacy', title: 'Catatan', content: rec.catatan }] : [];
 }
-const sifatColor = s => s === 'haram' ? 'var(--haram)' : (s === 'makruh' || s === 'mahdzur') ? 'var(--makruh)' : 'var(--sunah)';
+const sifatColor = s => s === 'haram' ? 'var(--haram)' : (s === 'makruh' || s === 'mahdzur') ? 'var(--makruh)' : s === 'mubah' ? 'var(--muted)' : 'var(--sunah)';
 
-const itemColor = a => a.defaultChecked ? 'var(--sunah)' : sifatColor(a.sifat);
+const itemColor = a => a.sifat === 'mubah' ? 'var(--muted)' : a.defaultChecked ? 'var(--sunah)' : sifatColor(a.sifat);
 /* tanggal -> daftar { amal, periodeKey, record, checked, missed } */
 function buildDayMap(amalList, records, simDate) {
   const map = {};
@@ -1277,23 +1281,23 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
 
   const submit = () => {
     if (!nama.trim()) { alert('Nama amal wajib diisi'); return; }
-    const n = Number(nilai);
-    if (!n || n <= 0) { alert('Nilai harus > 0'); return; }
+    const n = sifat === 'mubah' ? 0 : Number(nilai);
+    if (sifat !== 'mubah' && (!n || n <= 0)) { alert('Nilai harus > 0'); return; }
     const separate = hasHaqiqi({ sifat }) && !haqiqi;
     const nd = Number(dosa);
-    if (separate && (!nd || nd <= 0)) { alert('Nilai dosa harus > 0'); return; }
+    if (sifat !== 'mubah' && separate && (!nd || nd <= 0)) { alert('Nilai dosa harus > 0'); return; }
     if (initial && mulai === 'koreksi' && !window.confirm('Koreksi akan mengubah skor SELURUH riwayat amal ini, termasuk periode yang sudah lewat. Lanjutkan?')) return;
     onSave({
       nama: nama.trim(),
       sifat,
       nilai: n,
       haqiqi,
-      nilaiDosa: separate ? nd : n,
+      nilaiDosa: sifat === 'mubah' ? 0 : separate ? nd : n,
       periode,
       deadlineDay: Number(deadlineDay),
       deadlineDate: Number(deadlineDate),
       deadlineMonth: Number(deadlineMonth),
-      defaultChecked,
+      defaultChecked: sifat === 'mubah' ? false : defaultChecked,
     }, initial ? mulai : undefined);
   };
 
@@ -1323,8 +1327,8 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
 
         <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Sifat</label>
         <div className="grid grid-cols-2 gap-2 mb-1">
-          {['wajib', 'haram', 'sunah', 'makruh', 'lazim', 'mahdzur'].map(k => (
-            <button key={k} onClick={() => { setSifat(k); if (!dcTouched) setDefaultChecked(k === 'haram' || k === 'makruh'); }}
+          {['wajib', 'haram', 'sunah', 'makruh', 'lazim', 'mahdzur', 'mubah'].map(k => (
+            <button key={k} onClick={() => { setSifat(k); if (k === 'mubah') { setDefaultChecked(false); setNilai(0); setDosa(0); } else { if (sifat === 'mubah') { setNilai(1); setDosa(1); } if (!dcTouched) setDefaultChecked(k === 'haram' || k === 'makruh'); } }}
                     className="py-2.5 rounded-xl text-sm font-semibold transition active:scale-95 flex items-center justify-center gap-1.5"
                     style={{
                       background: sifat === k ? SIFAT_INFO[k].color : 'var(--soft)',
@@ -1355,7 +1359,7 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
           </label>
         )}
 
-        <label className="flex items-start gap-3 p-3 rounded-xl mb-3 cursor-pointer" style={{ background: 'var(--soft)' }}>
+        {sifat !== 'mubah' && <label className="flex items-start gap-3 p-3 rounded-xl mb-3 cursor-pointer" style={{ background: 'var(--soft)' }}>
           <input type="checkbox" checked={defaultChecked}
                  onChange={e => { setDefaultChecked(e.target.checked); setDcTouched(true); }}
                  className="mt-0.5" style={{ width: 18, height: 18 }} />
@@ -1365,9 +1369,11 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
               Cocok untuk amal "tidak melakukan sesuatu" (makruh/haram/mahdzur): dianggap berhasil sejak awal periode dan baru gagal jika centang dihapus. Pada amal yang sudah ada, perubahan hanya berlaku sesuai pilihan "Berlaku mulai" di bagian bawah form.
             </span>
           </span>
-        </label>
+        </label>}
 
-        {hasHaqiqi({ sifat }) && !haqiqi ? (
+        {sifat === 'mubah' ? (
+          <div className="rounded-xl p-3 mb-3 text-xs" style={{background:'var(--soft)',color:'var(--muted)'}}>Mubah selalu bernilai 0, baik dikerjakan maupun tidak.</div>
+        ) : hasHaqiqi({ sifat }) && !haqiqi ? (
           <div className="grid grid-cols-2 gap-2 mb-3">
             <div>
               <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Nilai pahala</label>
@@ -2387,9 +2393,27 @@ function Header({ tab, simDate, simIsToday, onOpenMenu, onPrevDay, onToday, onNe
 /* ============================================================
    KOMPONEN: TAB BERANDA
    ============================================================ */
+function TrellaHomeAccordion({ tasks, onToggleTask, onOpenTask, title = 'Tugas Trella Hari Ini', completedList = false }) {
+  const [expanded, setExpanded] = useState(true);
+  if (!tasks || tasks.length === 0) return null;
+  return <div className="mt-4 mb-4 rounded-2xl overflow-hidden" style={{background:'var(--card)',border:'1px solid var(--line)'}}>
+    <button onClick={() => setExpanded(v => !v)} className="w-full flex items-center gap-2 p-3 text-left">
+      <span className="text-base">{completedList ? '☑️' : '🗂️'}</span><span className="flex-1 text-sm font-bold">{title}</span><span className="text-xs rounded-full px-2 py-1" style={{background:'var(--soft)',color:'var(--muted)'}}>{tasks.length}</span><span className="text-xs" style={{color:'var(--muted)'}}>{expanded?'▾':'▸'}</span>
+    </button>
+    {expanded && <div className="px-3 pb-3 space-y-1.5">{tasks.map(task => <div key={task.card.id} className="flex items-start gap-2 p-2.5 rounded-xl" style={{background:'var(--soft)'}}>
+      <input type="checkbox" checked={!!task.card.completed} onChange={e => onToggleTask(task.board.id,task.card.id,e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0" style={{accentColor:'var(--accent)'}} aria-label="Tandai tugas selesai" />
+      <button onClick={() => onOpenTask(task.board.id,task.card.id)} className="flex-1 min-w-0 text-left">
+        <span className="block text-sm font-semibold break-words">{task.card.title}</span>
+        <span className="block text-[10px] mt-0.5" style={{color:'var(--muted)'}}>{task.board.name} · {task.column?.title || 'Tugas'}{task.card.startAt ? ' · Mulai '+new Date(task.card.startAt).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) : ''}{task.card.dueDate ? ' · Deadline '+task.card.dueDate : ''}</span>
+      </button>
+    </div>)}</div>}
+  </div>;
+}
+
 function TabBeranda({
   checklist, amal, records, summary, cumulativeChartData, chartDataByAmal,
   expandedAmals, onToggleExpand, onClickAmal, onEditDone, onOpenFull,
+  trellaTasks, trellaCompletedTasks, onToggleTrellaTask, onOpenTrellaTask,
 }) {
   const nonDc = checklist.filter(i => !dcOf(i.amal));
   const pending = nonDc.filter(i => !i.checked);
@@ -2441,7 +2465,11 @@ function TabBeranda({
         </div>
       )}
 
-      {/* 3. DIVIDER — pembatas antara daftar tugas dan data layer */}
+      {/* 3. TUGAS TRELLA YANG SUDAH MASUK WAKTU MULAI */}
+      <TrellaHomeAccordion tasks={trellaTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Hari Ini" />
+      <TrellaHomeAccordion tasks={trellaCompletedTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Sudah Dikerjakan" completedList />
+
+      {/* 4. DIVIDER — pembatas antara daftar tugas dan data layer */}
       {hasAnyDone && (
         <hr style={{
           border: 'none',
@@ -2558,6 +2586,7 @@ function TabKelola({ amal, onAdd, onEdit, onDelete, simDate }) {
         <div className="mb-1">· Sunah: dikerjakan +N, ditinggal 0.</div>
         <div className="mb-1">· Makruh: dikerjakan 0, ditinggal +N.</div>
         <div className="mb-1">· Haram: dikerjakan −N, ditinggal +N.</div>
+        <div className="mb-1">· Mubah: dikerjakan 0, ditinggal 0.</div>
         <div className="mt-2 pt-2" style={{ borderTop: '1px solid var(--line)' }}>
           Bonus pahala hanya dihitung saat amal ditandai selesai.
         </div>
@@ -2583,14 +2612,38 @@ const makeTrellaBoard = name => ({
   cards: [],
 });
 function normalizeTrella(data) {
-  if (!data || !Array.isArray(data.boards) || data.boards.length === 0) return { boards: [makeTrellaBoard('Papan Saya')] };
-  return { boards: data.boards.map(b => ({
-    ...b,
-    columns: Array.isArray(b.columns) && b.columns.length ? b.columns : TRELLA_DEFAULT_COLUMNS.map(c => ({ ...c, id: trellaId('col') })),
-    cards: Array.isArray(b.cards) ? b.cards : [],
-  })) };
+  if (!data || !Array.isArray(data.boards) || data.boards.length === 0) return { boards: [makeTrellaBoard('Papan Saya')], settings: { showInHomeByDefault: true } };
+  return {
+    ...data,
+    settings: { ...(data.settings || {}), showInHomeByDefault: data.settings?.showInHomeByDefault !== false },
+    boards: data.boards.map(b => ({
+      ...b,
+      columns: Array.isArray(b.columns) && b.columns.length ? b.columns : TRELLA_DEFAULT_COLUMNS.map(c => ({ ...c, id: trellaId('col') })),
+      cards: Array.isArray(b.cards) ? b.cards : [],
+    }))
+  };
 }
-function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
+function computeTrellaEntries(boards, now = new Date()) {
+  const entries = [];
+  (boards || []).forEach(board => (board.cards || []).forEach(card => {
+    const sifat = card.sifat || 'wajib';
+    const nilai = Number(card.nilai ?? 1);
+    const dosa = (hasHaqiqi({ sifat }) && card.haqiqi === true) ? nilai : Number(card.nilaiDosa ?? nilai);
+    const completed = !!card.completed;
+    // Seperti Amal: bila ada deadline, skor tugas dicatat pada tanggal deadline.
+    // Jika tidak ada deadline, tugas yang selesai dicatat pada tanggal penyelesaiannya.
+    const applyDate = card.dueDate || (completed
+      ? (card.completedAt || (card.updatedAt ? toKey(new Date(card.updatedAt)) : toKey(new Date(card.createdAt || now))))
+      : '');
+    if (!applyDate) return;
+    if (card.archived && (!card.archivedAt || applyDate > card.archivedAt)) return;
+    const checked = completed;
+    const score = computeScore(sifat, nilai, checked, 0, false, dosa);
+    entries.push({ amalId: card.id, periodeKey: 'once', tanggalApply: applyDate, deadline: fromKey(applyDate), checked, bonus: 0, catatan: '', nilai: score, sifat, nama: card.title, source: 'trella' });
+  }));
+  return entries.sort((a, b) => a.deadline - b.deadline);
+}
+function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate, openCard, onOpenCardHandled }) {
   const [boardId, setBoardId] = useState(data.boards[0]?.id || '');
   const [detail, setDetail] = useState(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -2599,11 +2652,19 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
   const [dialogValue, setDialogValue] = useState('');
   const [composer, setComposer] = useState(null);
   const [columnMenuId, setColumnMenuId] = useState(null);
-  const [composerForm, setComposerForm] = useState({ title: '', description: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
+  const [composerForm, setComposerForm] = useState({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
   const board = data.boards.find(b => b.id === boardId) || data.boards[0];
   useEffect(() => { if (board && board.id !== boardId) setBoardId(board.id); }, [data.boards]);
   useEffect(() => { if (settingsOpen) setSettingsSection('menu'); }, [settingsOpen]);
+  useEffect(() => {
+    if (openCard?.boardId && openCard?.cardId) {
+      setBoardId(openCard.boardId); setDetail(openCard.cardId); setShowArchived(false);
+      if (onOpenCardHandled) onOpenCardHandled();
+    }
+  }, [openCard?.boardId, openCard?.cardId]);
   if (!board) return null;
+
+  const updateSettings = patch => onChange({ ...data, settings: { ...(data.settings || {}), ...patch } });
 
   const updateBoard = updater => onChange({ ...data, boards: data.boards.map(b => b.id === board.id ? updater(b) : b) });
   const openManageDialog = (kind, mode, item = null) => {
@@ -2652,21 +2713,23 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
   };
   const addCard = (columnId, parentId = null) => {
     setComposer({ columnId, parentId });
-    setComposerForm({ title: '', description: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
+    setComposerForm({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
   };
   const saveNewCard = () => {
     const title = composerForm.title.trim();
     if (!title || !composer) return;
     const card = {
       id: trellaId('card'), title, description: composerForm.description.trim(),
-      columnId: composer.columnId, parentId: composer.parentId, dueDate: composerForm.dueDate,
+      columnId: composer.columnId, parentId: composer.parentId, startAt: composerForm.startAt, dueDate: composerForm.dueDate,
       priority: composerForm.priority, labels: composerForm.labels.split(',').map(x => x.trim()).filter(Boolean),
-      checklist: [], repeat: composerForm.repeat, completed: false, archived: false, createdAt: new Date().toISOString()
+      sifat: 'wajib', nilai: 1, haqiqi: false, nilaiDosa: 1, showInHome: undefined,
+      checklist: [], repeat: composerForm.repeat, completed: false, completedAt: '', archived: false, createdAt: new Date().toISOString()
     };
     updateBoard(b => ({ ...b, cards: [...b.cards, card] }));
     setComposer(null);
   };
   const updateCard = (id, patch) => updateBoard(b => ({ ...b, cards: b.cards.map(c => c.id === id ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c) }));
+  const setCardCompleted = (id, completed) => updateCard(id, { completed, completedAt: completed ? toKey(simDate || new Date()) : '' });
   const getTreeIds = id => {
     const found = [id];
     const walk = parent => board.cards.filter(c => c.parentId === parent).forEach(c => { found.push(c.id); walk(c.id); });
@@ -2674,12 +2737,12 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
   };
   const archiveCard = card => {
     const ids = new Set(getTreeIds(card.id));
-    updateBoard(b => ({ ...b, cards: b.cards.map(c => ids.has(c.id) ? { ...c, archived: true } : c) }));
+    updateBoard(b => ({ ...b, cards: b.cards.map(c => ids.has(c.id) ? { ...c, archived: true, archivedAt: toKey(simDate || new Date()) } : c) }));
     setDetail(null);
   };
   const restoreCard = card => {
     const ids = new Set(getTreeIds(card.id));
-    updateBoard(b => ({ ...b, cards: b.cards.map(c => ids.has(c.id) ? { ...c, archived: false } : c) }));
+    updateBoard(b => ({ ...b, cards: b.cards.map(c => ids.has(c.id) ? { ...c, archived: false, archivedAt: '' } : c) }));
   };
   const deleteCard = card => {
     if (!confirm('Hapus kartu beserta seluruh subkartunya secara permanen?')) return;
@@ -2697,7 +2760,17 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
       if (card.repeat === 'weekly') next.setDate(next.getDate() + 7);
       if (card.repeat === 'monthly') next.setMonth(next.getMonth() + 1);
       if (card.repeat === 'yearly') next.setFullYear(next.getFullYear() + 1);
-      nextCard = { ...card, id: trellaId('card'), columnId: board.columns[0].id, dueDate: toKey(next), checklist: (card.checklist || []).map(x => ({ ...x, id: trellaId('check'), done: false })), completed: false, archived: false, createdAt: new Date().toISOString(), parentId: card.parentId || null };
+      let nextStartAt = card.startAt || '';
+      if (nextStartAt) {
+        const start = new Date(nextStartAt);
+        if (card.repeat === 'daily') start.setDate(start.getDate() + 1);
+        if (card.repeat === 'weekly') start.setDate(start.getDate() + 7);
+        if (card.repeat === 'monthly') start.setMonth(start.getMonth() + 1);
+        if (card.repeat === 'yearly') start.setFullYear(start.getFullYear() + 1);
+        const pad = n => String(n).padStart(2,'0');
+        nextStartAt = start.getFullYear()+'-'+pad(start.getMonth()+1)+'-'+pad(start.getDate())+'T'+pad(start.getHours())+':'+pad(start.getMinutes());
+      }
+      nextCard = { ...card, id: trellaId('card'), columnId: board.columns[0].id, startAt: nextStartAt, dueDate: toKey(next), checklist: (card.checklist || []).map(x => ({ ...x, id: trellaId('check'), done: false })), completed: false, completedAt: '', archived: false, archivedAt: '', createdAt: new Date().toISOString(), parentId: card.parentId || null };
     }
     updateBoard(b => ({ ...b, cards: [...b.cards.map(c => c.id === card.id ? { ...c, columnId, updatedAt: new Date().toISOString() } : c), ...(nextCard ? [nextCard] : [])] }));
   };
@@ -2723,7 +2796,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
           <input
             type="checkbox"
             checked={!!card.completed}
-            onChange={e => updateCard(card.id, { completed: e.target.checked })}
+            onChange={e => setCardCompleted(card.id, e.target.checked)}
             onClick={e => e.stopPropagation()}
             aria-label={card.completed ? 'Tandai tugas belum selesai' : 'Tandai tugas selesai'}
             title={card.completed ? 'Tandai belum selesai' : 'Tandai selesai'}
@@ -2737,6 +2810,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
                 {card.priority === 'high' && <span className="text-[10px] rounded-full px-2 py-0.5 shrink-0" style={{ background: 'rgba(245,158,11,.15)', color: '#d97706' }}>Prioritas</span>}
               </div>
               <div className="flex flex-wrap gap-1.5 mt-2">
+                {card.startAt && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>▶ {card.startAt.replace('T',' ')}</span>}
                 {card.dueDate && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>📅 {card.dueDate}</span>}
                 {done.length > 0 && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>☑ {checked}/{done.length}</span>}
                 {totalSubs > 0 && <span className="text-[10px]" style={{ color: 'var(--muted)' }}>▤ {completedSubs}/{totalSubs} subkartu</span>}
@@ -2795,7 +2869,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
       <div className="font-bold text-sm mb-2">Kartu diarsipkan</div>
       {roots.length ? roots.map(c => <div key={c.id} className="rounded-xl p-3" style={{ background: 'var(--card)' }}>
         <div className="flex items-start gap-2">
-          <input type="checkbox" checked={!!c.completed} onChange={e => updateCard(c.id, { completed: e.target.checked })} className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer" style={{accentColor:'var(--accent)'}} aria-label="Tandai tugas selesai" />
+          <input type="checkbox" checked={!!c.completed} onChange={e => setCardCompleted(c.id, e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer" style={{accentColor:'var(--accent)'}} aria-label="Tandai tugas selesai" />
           <div className="font-semibold text-sm flex-1" style={{textDecoration:c.completed?'line-through':'none',color:c.completed?'var(--muted)':'var(--text)'}}>{c.title}</div>
         </div>
         <div className="flex gap-2 mt-2"><button onClick={() => restoreCard(c)} className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>Pulihkan</button><button onClick={() => deleteCard(c)} className="text-xs" style={{ color: 'var(--neg)' }}>Hapus permanen</button></div>
@@ -2810,8 +2884,23 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
         <label className="text-xs font-semibold">Deskripsi</label>
         <textarea value={selectedCard.description || ''} onChange={e => updateCard(selectedCard.id,{description:e.target.value})} rows="3" className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
         <div className="grid grid-cols-2 gap-2 mb-3">
-          <div><label className="text-xs font-semibold">Tenggat</label><input type="date" value={selectedCard.dueDate || ''} onChange={e => updateCard(selectedCard.id,{dueDate:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>
+          <div><label className="text-xs font-semibold">Mulai dikerjakan (tanggal &amp; jam)</label><input type="datetime-local" value={selectedCard.startAt || ''} onChange={e => updateCard(selectedCard.id,{startAt:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>
+          <div><label className="text-xs font-semibold">Deadline</label><input type="date" value={selectedCard.dueDate || ''} onChange={e => updateCard(selectedCard.id,{dueDate:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>
+        </div>
+        <div className="grid grid-cols-2 gap-2 mb-3">
           <div><label className="text-xs font-semibold">Prioritas</label><select value={selectedCard.priority || 'normal'} onChange={e => updateCard(selectedCard.id,{priority:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="low">Rendah</option><option value="normal">Normal</option><option value="high">Tinggi</option></select></div>
+          <div><label className="text-xs font-semibold">Tampil di Beranda</label><select value={selectedCard.showInHome === undefined || selectedCard.showInHome === null ? 'default' : selectedCard.showInHome ? 'yes' : 'no'} onChange={e => updateCard(selectedCard.id,{showInHome:e.target.value==='default'?undefined:e.target.value==='yes'})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="default">Ikuti pengaturan Trella</option><option value="yes">Ya, tampilkan</option><option value="no">Jangan tampilkan</option></select></div>
+        </div>
+        <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+          <div className="font-bold text-sm mb-2">Sifat tugas</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            {['wajib','haram','sunah','makruh','lazim','mahdzur','mubah'].map(k => <button key={k} type="button" onClick={() => updateCard(selectedCard.id,{sifat:k, ...(k==='mubah'?{haqiqi:false}:{})})} className="py-2 rounded-lg text-xs font-semibold" style={{background:(selectedCard.sifat||'wajib')===k?SIFAT_INFO[k].color:'var(--card)',color:(selectedCard.sifat||'wajib')===k?'#fff':'var(--text)',border:'1px solid var(--line)'}}>{SIFAT_INFO[k].icon} {SIFAT_INFO[k].label}</button>)}
+          </div>
+          {(selectedCard.sifat || 'wajib') === 'wajib' || (selectedCard.sifat || 'wajib') === 'haram' ? <label className="flex items-start gap-2 mt-3 text-xs"><input type="checkbox" checked={selectedCard.haqiqi === true} onChange={e => updateCard(selectedCard.id,{haqiqi:e.target.checked})} className="mt-0.5" style={{accentColor:'var(--accent)'}}/><span><b>{(selectedCard.sifat||'wajib')==='wajib'?'Wajib':'Haram'} Haqiqi</b><span className="block mt-0.5" style={{color:'var(--muted)'}}>Aktif: nilai pahala dan dosa sama besar. Nonaktif: masukkan nilai secara terpisah.</span></span></label> : null}
+          {(selectedCard.sifat || 'wajib') !== 'mubah' ? <div className="grid grid-cols-2 gap-2 mt-3">
+            <div><label className="text-xs font-semibold">{((selectedCard.sifat||'wajib')==='wajib'||(selectedCard.sifat||'wajib')==='haram')?'Nilai pahala':'Nilai'}</label><input type="number" min="0" step="0.1" value={selectedCard.nilai ?? 1} onChange={e => updateCard(selectedCard.id,{nilai:Math.max(0,Number(e.target.value)||0)})} className="w-full rounded-lg p-2 mt-1 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}/></div>
+            {((selectedCard.sifat||'wajib')==='wajib'||(selectedCard.sifat||'wajib')==='haram') && selectedCard.haqiqi !== true ? <div><label className="text-xs font-semibold">Nilai dosa</label><input type="number" min="0" step="0.1" value={selectedCard.nilaiDosa ?? 1} onChange={e => updateCard(selectedCard.id,{nilaiDosa:Math.max(0,Number(e.target.value)||0)})} className="w-full rounded-lg p-2 mt-1 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}/></div> : null}
+          </div> : <div className="text-xs mt-2" style={{color:'var(--muted)'}}>Mubah selalu bernilai 0, baik dikerjakan maupun tidak.</div>}
         </div>
         <label className="text-xs font-semibold">Label (pisahkan dengan koma)</label>
         <input value={(selectedCard.labels || []).join(', ')} onChange={e => updateCard(selectedCard.id,{labels:e.target.value.split(',').map(x=>x.trim()).filter(Boolean)})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
@@ -2842,8 +2931,8 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
         <div className="flex items-center gap-3 mb-5">
           {settingsSection !== 'menu' && <button onClick={() => setSettingsSection('menu')} className="w-9 h-9 rounded-xl shrink-0" style={{background:'var(--soft)',color:'var(--text)'}} title="Kembali ke daftar pengaturan">‹</button>}
           <div className="flex-1 min-w-0">
-            <div className="font-bold text-base">{settingsSection === 'boards' ? 'Kelola papan' : 'Menu Trella'}</div>
-            <div className="text-xs mt-0.5" style={{color:'var(--muted)'}}>{settingsSection === 'boards' ? 'Atur papan dan arsip kartu' : 'Pengaturan ruang kerja Trella'}</div>
+            <div className="font-bold text-base">{settingsSection === 'boards' ? 'Kelola papan' : settingsSection === 'home' ? 'Tugas di Beranda' : 'Menu Trella'}</div>
+            <div className="text-xs mt-0.5" style={{color:'var(--muted)'}}>{settingsSection === 'boards' ? 'Atur papan dan arsip kartu' : settingsSection === 'home' ? 'Atur kemunculan tugas Trella di Beranda' : 'Pengaturan ruang kerja Trella'}</div>
           </div>
           <button onClick={onCloseSettings} className="w-9 h-9 rounded-full shrink-0" style={{background:'var(--soft)'}} aria-label="Tutup menu">✕</button>
         </div>
@@ -2875,11 +2964,15 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
             </div>
           </div>
 
+          <button onClick={() => setSettingsSection('home')} className="w-full rounded-2xl p-3 flex items-center gap-3 text-left" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>⌂</span>
+            <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Tugas di Beranda</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Atur apakah kartu terjadwal muncul di Beranda</span></span><span style={{color:'var(--muted)'}}>›</span>
+          </button>
           <div className="rounded-2xl p-3 flex items-center gap-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
             <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>☑</span>
             <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Checklist kartu</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Tandai tugas selesai langsung dari kartu</span></span>
           </div>
-        </div> : <div className="space-y-4">
+        </div> : settingsSection === 'boards' ? <div className="space-y-4">
           <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
             <label className="block text-xs font-semibold mb-2">Papan aktif</label>
             <select value={board.id} onChange={e => { setBoardId(e.target.value); setShowArchived(false); }} className="w-full rounded-xl px-3 py-3 text-sm font-semibold" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>
@@ -2902,6 +2995,14 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter }) {
               <button onClick={() => {setShowArchived(true);onCloseSettings();}} className="flex-1 py-2.5 rounded-xl text-xs font-semibold" style={{background:showArchived?'var(--accent)':'var(--card)',color:showArchived?'var(--accent-text)':'var(--text)'}}>Arsip ({board.cards.filter(c => c.archived).length})</button>
             </div>
           </div>
+        </div> : <div className="space-y-3">
+          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input type="checkbox" checked={data.settings?.showInHomeByDefault !== false} onChange={e => updateSettings({showInHomeByDefault:e.target.checked})} className="mt-0.5 h-4 w-4" style={{accentColor:'var(--accent)'}} />
+              <span><span className="block text-sm font-semibold">Tampilkan tugas Trella di Beranda secara default</span><span className="block text-xs mt-1 leading-relaxed" style={{color:'var(--muted)'}}>Kartu aktif dari semua kolom akan muncul ketika waktu mulai pengerjaannya sudah tiba. Pengaturan setiap kartu dapat mengesampingkan pilihan ini.</span></span>
+            </label>
+          </div>
+          <div className="text-[11px] leading-relaxed px-1" style={{color:'var(--muted)'}}>Tugas yang sudah dicentang atau diarsipkan tidak ditampilkan dalam daftar tugas yang belum selesai di Beranda.</div>
         </div>}
       </aside>
     </>}
@@ -2929,6 +3030,7 @@ function App() {
   const [trellaSettingsOpen, setTrellaSettingsOpen] = useState(false);
   const [trellaSearchOpen, setTrellaSearchOpen] = useState(false);
   const [trellaFilter, setTrellaFilter] = useState('');
+  const [trellaOpenCard, setTrellaOpenCard] = useState(null);
 
   // records: { [amalId]: { [periodeKey]: { checked, catatan, bonus, tanggalCheck, tanggalUpdate } } }
   const [records, setRecords] = useState(() => {
@@ -3003,10 +3105,30 @@ function App() {
     return items;
   }, [amal, records, simDate]);
 
+  const trellaHomeLists = useMemo(() => {
+    const todayKey = toKey(simDate);
+    const showByDefault = trellaData.settings?.showInHomeByDefault !== false;
+    const pending = [];
+    const completed = [];
+    (trellaData.boards || []).forEach(board => (board.cards || []).forEach(card => {
+      if (card.archived) return;
+      const include = card.showInHome === undefined || card.showInHome === null ? showByDefault : !!card.showInHome;
+      const startKey = card.startAt ? card.startAt.slice(0,10) : '';
+      if (!include || !startKey || startKey > todayKey) return;
+      const row = {board,card,column:board.columns.find(c=>c.id===card.columnId)};
+      if (card.completed) completed.push(row);
+      else pending.push(row);
+    }));
+    const sortByStart = (a,b) => (a.card.startAt || '').localeCompare(b.card.startAt || '');
+    return { pending: pending.sort(sortByStart), completed: completed.sort(sortByStart) };
+  }, [trellaData, simDate]);
+  const trellaTasks = trellaHomeLists.pending;
+  const trellaCompletedTasks = trellaHomeLists.completed;
+
   const amalNow = useMemo(() => amal.map(a => verAt(a, getCurrentPeriodKey(a, simDate))), [amal, simDate]);
 
   const summary = useMemo(() => {
-    const entries = computeEntries(amal, records, simDate);
+    const entries = [...computeEntries(amal, records, simDate), ...computeTrellaEntries(trellaData.boards, simDate)];
     const deltasByDate = groupDeltasByDate(entries, toKey(simDate));
     const simKey = toKey(simDate);
     const deltaToday = deltasByDate[simKey] || 0;
@@ -3028,7 +3150,7 @@ function App() {
       else break;
     }
     return { deltaToday, cumScore, streak, gap };
-  }, [amal, records, simDate]);
+  }, [amal, records, simDate, trellaData]);
 
   const chartDataByAmal = useMemo(() => {
     const start = new Date(simDate);
@@ -3061,7 +3183,7 @@ function App() {
     const startKey = toKey(start);
     const simKey = toKey(simDate);
 
-    const entries = computeEntries(amal, records, simDate);
+    const entries = [...computeEntries(amal, records, simDate), ...computeTrellaEntries(trellaData.boards, simDate)];
     const deltasByDate = groupDeltasByDate(entries, simKey);
     let cum = 0;
     Object.keys(deltasByDate).forEach(k => { if (k < startKey) cum += deltasByDate[k]; });
@@ -3072,7 +3194,7 @@ function App() {
       pts.push({ date: k, cumScore: round4(cum) });
     }
     return pts;
-  }, [amal, records, simDate]);
+  }, [amal, records, simDate, trellaData]);
 
   const commitRecords = (next, okMsg, failMsg) => {
     try {
@@ -3126,6 +3248,11 @@ function App() {
     };
     return commitRecords(next, 'Amal dibatalkan, progres dikembalikan.', 'Gagal membatalkan progres');
   };
+
+  const handleToggleTrellaTask = (boardId, cardId, completed) => {
+    setTrellaData(prev => ({...prev,boards:prev.boards.map(b=>b.id!==boardId?b:{...b,cards:b.cards.map(c=>c.id!==cardId?c:{...c,completed,completedAt:completed?toKey(simDate):'',updatedAt:new Date().toISOString()})})}));
+  };
+  const handleOpenTrellaTask = (boardId, cardId) => { setTrellaOpenCard({boardId,cardId}); setTab('trella'); };
 
   const handleExport = () => {
     try {
@@ -3270,11 +3397,15 @@ function App() {
             onClickAmal={openPopup}
             onEditDone={openPopup}
             onOpenFull={setFullView}
+            trellaTasks={trellaTasks}
+            trellaCompletedTasks={trellaCompletedTasks}
+            onToggleTrellaTask={handleToggleTrellaTask}
+            onOpenTrellaTask={handleOpenTrellaTask}
           />
         ) : tab === 'kalender' ? (
           <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} trellaBoards={trellaData.boards} />
         ) : tab === 'trella' ? (
-          <Trella data={trellaData} onChange={setTrellaData} settingsOpen={trellaSettingsOpen} onCloseSettings={() => setTrellaSettingsOpen(false)} filter={trellaFilter} />
+          <Trella data={trellaData} onChange={setTrellaData} settingsOpen={trellaSettingsOpen} onCloseSettings={() => setTrellaSettingsOpen(false)} filter={trellaFilter} simDate={simDate} openCard={trellaOpenCard} onOpenCardHandled={() => setTrellaOpenCard(null)} />
         ) : (
           <TabKelola
             simDate={simDate}
