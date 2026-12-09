@@ -2439,6 +2439,80 @@ function TrellaHomeAccordion({ tasks, onToggleTask, onOpenTask, title = 'Tugas T
   </div>;
 }
 
+/* Pencarian Beranda: pencocokan token + alias istilah sifat dan periode. */
+const SEARCH_TERM_GROUPS = [
+  ['sunah', 'sunnah'],
+  ['harian', 'daily', 'setiap hari', 'tiap hari'],
+  ['mingguan', 'weekly', 'setiap minggu', 'tiap minggu'],
+  ['bulanan', 'monthly', 'setiap bulan', 'tiap bulan'],
+  ['tahunan', 'yearly', 'annually', 'setiap tahun', 'tiap tahun'],
+  ['mahdzur', 'mahzur'],
+  ['haqiqi', 'hakiki'],
+  ['selesai', 'completed', 'done'],
+  ['belum', 'pending', 'todo'],
+  ['wajib', 'fardhu', 'fardu'],
+];
+const SEARCH_TERM_ALIASES = SEARCH_TERM_GROUPS.reduce((map, group) => {
+  group.forEach(term => { map[term] = group; });
+  return map;
+}, {});
+function normalizeSearchText(value) {
+  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('id-ID').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function flattenSearchFields(value) {
+  if (value === null || value === undefined) return '';
+  if (Array.isArray(value)) return value.map(flattenSearchFields).filter(Boolean).join(' ');
+  if (typeof value === 'object') {
+    return Object.entries(value).map(([key, item]) => key + ' ' + flattenSearchFields(item)).join(' ');
+  }
+  return String(value);
+}
+function matchesSearchFields(indexText, query) {
+  const index = normalizeSearchText(indexText);
+  const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+  return terms.every(term => (SEARCH_TERM_ALIASES[term] || [term]).some(alias => index.includes(normalizeSearchText(alias))));
+}
+function buildAmalSearchText(item, sourceAmal) {
+  const current = item.amal || {};
+  const statusText = current.sifat === 'mubah' ? 'netral' : item.checked
+    ? (dcOf(current) ? 'berhasil ditinggalkan sudah dikerjakan selesai' : 'sudah dikerjakan selesai')
+    : (dcOf(current) ? 'gagal ditinggalkan belum dikerjakan' : 'belum dikerjakan pending');
+  const describeVersion = version => {
+    const sifat = version?.sifat || '';
+    const label = SIFAT_INFO[sifat]?.label || '';
+    const mode = hasHaqiqi(version || {}) ? (isHaqiqi(version || {}) ? 'haqiqi hakiki' : 'non haqiqi bukan haqiqi') : '';
+    return [flattenSearchFields(version), label, mode, version?.periode].join(' ');
+  };
+  const versionsText = Array.isArray(sourceAmal?.versi) ? sourceAmal.versi.map(describeVersion).join(' ') : '';
+  const sifatMode = hasHaqiqi(current) ? (isHaqiqi(current) ? 'haqiqi hakiki' : 'non haqiqi bukan haqiqi') : '';
+  return [
+    flattenSearchFields(sourceAmal), flattenSearchFields(current), flattenSearchFields(item.record),
+    SIFAT_INFO[current.sifat]?.label || '', sifatMode, current.periode || '', statusText, versionsText,
+  ].join(' ');
+}
+function buildTrellaSearchText(task) {
+  const card = task.card || {};
+  const sifat = card.sifat || 'wajib';
+  const mode = hasHaqiqi({ sifat }) ? (card.haqiqi === true ? 'haqiqi hakiki' : 'non haqiqi bukan haqiqi') : '';
+  const repeatTerms = {
+    daily: 'harian daily setiap hari tiap hari',
+    weekly: 'mingguan weekly setiap minggu tiap minggu',
+    monthly: 'bulanan monthly setiap bulan tiap bulan',
+    yearly: 'tahunan yearly annually setiap tahun tiap tahun',
+    none: 'tidak berulang sekali',
+  }[card.repeat || 'none'] || card.repeat || '';
+  const priorityTerms = { low: 'rendah low', normal: 'normal', high: 'tinggi high' }[card.priority || 'normal'] || card.priority || '';
+  const statusTerms = card.completed
+    ? 'sudah dikerjakan selesai completed done'
+    : 'belum dikerjakan belum selesai pending todo';
+  return [
+    flattenSearchFields(task), flattenSearchFields(card), SIFAT_INFO[sifat]?.label || '',
+    sifat, mode, repeatTerms, priorityTerms, statusTerms,
+  ].join(' ');
+}
+
 function TabBeranda({
   checklist, amal, records, simDate, summary, cumulativeChartData, chartDataByAmal,
   expandedAmals, onToggleExpand, onClickAmal, onEditDone, onOpenFull,
@@ -2446,58 +2520,33 @@ function TabBeranda({
 }) {
   const [searchText, setSearchText] = useState('');
   const searchQuery = searchText.trim().toLocaleLowerCase('id-ID');
-  const matchedAmal = useMemo(() => {
-    if (!searchQuery) return [];
-    return amal.map(a => {
-      const periodeKey = getCurrentPeriodKey(a, simDate);
-      const current = verAt(a, periodeKey);
-      const record = records[a.id]?.[periodeKey];
-      const checked = effChecked(current, record);
-      const statusText = current.sifat === 'mubah'
-        ? 'netral'
-        : checked
-          ? (dcOf(current) ? 'berhasil ditinggalkan sudah dikerjakan' : 'sudah dikerjakan')
-          : (dcOf(current) ? 'gagal ditinggalkan belum dikerjakan' : 'belum dikerjakan');
-      const versionsText = Array.isArray(a.versi)
-        ? a.versi.map(v => [v.sifat, SIFAT_INFO[v.sifat]?.label || ''].join(' ')).join(' ')
-        : '';
-      const indexedText = [
-        a.nama, current.nama, current.periode, current.sifat,
-        SIFAT_INFO[current.sifat]?.label || '', statusText, versionsText,
-      ].join(' ').toLocaleLowerCase('id-ID');
-      if (!indexedText.includes(searchQuery)) return null;
-      return {
-        item: {
-          amal: current,
-          periodeKey,
-          record,
-          checked,
-          consistency: computeConsistency(a, records, simDate),
-          bestConsistency: computeBestStreak(a, records, simDate),
-        },
-      };
-    }).filter(Boolean);
-  }, [searchQuery, amal, records, simDate]);
-  const matchedTrellaTasks = useMemo(() => {
-    if (!searchQuery) return [];
-    const allTasks = [
-      ...(trellaTasks || []).map(task => ({ ...task, homeStatus: 'Belum dikerjakan' })),
-      ...(trellaCompletedTasks || []).map(task => ({ ...task, homeStatus: 'Sudah dikerjakan' })),
-    ];
-    return allTasks.filter(task => [
-      task.card?.title, task.board?.name, task.column?.title, task.homeStatus,
-      task.card?.description, task.card?.notes,
-    ].filter(Boolean).join(' ').toLocaleLowerCase('id-ID').includes(searchQuery));
-  }, [searchQuery, trellaTasks, trellaCompletedTasks]);
+  // Selama pencarian, saring tiap sumber secara terpisah. Sumber ini sudah
+  // dibatasi sesuai penempatan asli Beranda (status amal dan tanggal mulai Trella).
+  const visibleChecklist = useMemo(() => {
+    if (!searchQuery) return checklist;
+    return checklist.filter(item => {
+      const sourceAmal = amal.find(a => a.id === item.amal.id) || item.amal;
+      return matchesSearchFields(buildAmalSearchText(item, sourceAmal), searchQuery);
+    });
+  }, [searchQuery, checklist, amal]);
+  const visibleTrellaTasks = useMemo(() => {
+    if (!searchQuery) return trellaTasks || [];
+    return (trellaTasks || []).filter(task => matchesSearchFields(buildTrellaSearchText(task), searchQuery));
+  }, [searchQuery, trellaTasks]);
+  const visibleTrellaCompletedTasks = useMemo(() => {
+    if (!searchQuery) return trellaCompletedTasks || [];
+    return (trellaCompletedTasks || []).filter(task => matchesSearchFields(buildTrellaSearchText(task), searchQuery));
+  }, [searchQuery, trellaCompletedTasks]);
+  const searchResultCount = visibleChecklist.length + visibleTrellaTasks.length + visibleTrellaCompletedTasks.length;
 
-  const nonDc = checklist.filter(i => !dcOf(i.amal));
+  const nonDc = visibleChecklist.filter(i => !dcOf(i.amal));
   const pending = nonDc.filter(i => !i.checked);
   const doneHarian = nonDc.filter(i => i.checked && i.amal.periode === 'harian');
   const doneMingguan = nonDc.filter(i => i.checked && i.amal.periode === 'mingguan');
   const doneBulanan = nonDc.filter(i => i.checked && i.amal.periode === 'bulanan');
   const doneTahunan = nonDc.filter(i => i.checked && i.amal.periode === 'tahunan');
-  const dcOk = checklist.filter(i => dcOf(i.amal) && i.checked);
-  const dcFail = checklist.filter(i => dcOf(i.amal) && !i.checked);
+  const dcOk = visibleChecklist.filter(i => dcOf(i.amal) && i.checked);
+  const dcFail = visibleChecklist.filter(i => dcOf(i.amal) && !i.checked);
   const hasAnyDone = doneHarian.length + doneMingguan.length + doneBulanan.length + doneTahunan.length > 0;
 
   return (
@@ -2532,69 +2581,27 @@ function TabBeranda({
                     style={{ background: 'var(--card)', color: 'var(--muted)' }}>✕</button>
           )}
         </div>
-        {searchQuery && (
-          <div className="mt-3">
-            <div className="text-[11px] font-bold uppercase tracking-wide mb-2 px-1" style={{ color: 'var(--muted)' }}>
-              Hasil pencarian · {matchedAmal.length + matchedTrellaTasks.length}
-            </div>
-            {matchedAmal.length > 0 && <>
-              <div className="text-xs font-semibold px-1 mb-2">Amal ({matchedAmal.length})</div>
-              {matchedAmal.map(({ item }) => (
-                <AmalAccordion
-                  key={'search-' + item.amal.id}
-                  item={item}
-                  expanded={!!expandedAmals[item.amal.id]}
-                  onToggleExpand={onToggleExpand}
-                  onClickAmal={() => onClickAmal(item.amal, item.periodeKey)}
-                  chartData={chartDataByAmal[item.amal.id] || []}
-                  onOpenFull={() => onOpenFull({ mode: 'single', amalId: item.amal.id })}
-                  isDone={!!item.checked}
-                />
-              ))}
-            </>}
-            {matchedTrellaTasks.length > 0 && <>
-              <div className="text-xs font-semibold px-1 mb-2 mt-3">Tugas Beranda ({matchedTrellaTasks.length})</div>
-              <div className="space-y-2">
-                {matchedTrellaTasks.map(task => (
-                  <button key={task.card.id} onClick={() => onOpenTrellaTask(task.board.id, task.card.id)}
-                          className="w-full flex items-center gap-2 p-3 rounded-xl text-left active:opacity-70"
-                          style={{ background: 'var(--soft)' }}>
-                    <span className="text-base shrink-0">🗂️</span>
-                    <span className="flex-1 min-w-0">
-                      <span className="block text-sm font-semibold break-words">{task.card.title}</span>
-                      <span className="block text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>
-                        {task.board.name} · {task.column?.title || 'Tugas'} · {task.homeStatus}
-                      </span>
-                    </span>
-                    <span className="text-xs shrink-0" style={{ color: 'var(--muted)' }}>›</span>
-                  </button>
-                ))}
-              </div>
-            </>}
-            {matchedAmal.length + matchedTrellaTasks.length === 0 && (
-              <div className="text-sm text-center py-4" style={{ color: 'var(--muted)' }}>
-                Tidak ada amal atau tugas yang cocok dengan “{searchText.trim()}”.
-              </div>
-            )}
+          {searchQuery && (
+          <div className="mt-3 text-[11px] font-bold uppercase tracking-wide px-1" style={{ color: 'var(--muted)' }}>
+            Hasil pencarian · {searchResultCount}
           </div>
         )}
       </div>
 
-      {!searchQuery && <>
-      {/* 3. DAFTAR AMAL BELUM DIKERJAKAN */}
-      {checklist.length === 0 ? (
+      {/* 3. DAFTAR AMAL BELUM DIKERJAKAN — hasil pencarian tetap di posisi asal */}
+      {!searchQuery && checklist.length === 0 ? (
         <div className="rounded-2xl p-6 text-center text-sm leading-relaxed mb-4"
              style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--muted)' }}>
           <div className="text-3xl mb-2">🧭</div>
           <div className="font-semibold mb-1" style={{ color: 'var(--text)' }}>Belum ada amal</div>
           <div>Buka sidebar → "Tambah Amal" untuk mendaftarkan amal pertama Anda.</div>
         </div>
-      ) : nonDc.length === 0 ? null : pending.length === 0 ? (
+      ) : nonDc.length === 0 ? null : !searchQuery && pending.length === 0 ? (
         <div className="rounded-2xl p-4 text-center text-sm mb-4"
              style={{ background: 'var(--soft)', color: 'var(--pos)' }}>
           ✓ Semua amal periode ini sudah dikerjakan. Kerja bagus!
         </div>
-      ) : (
+      ) : pending.length > 0 ? (
         <div>
           {pending.map(item => (
             <AmalAccordion
@@ -2608,11 +2615,11 @@ function TabBeranda({
             />
           ))}
         </div>
-      )}
+      ) : null}
 
       {/* 3. TUGAS TRELLA YANG SUDAH MASUK WAKTU MULAI */}
-      <TrellaHomeAccordion tasks={trellaTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Hari Ini" />
-      <TrellaHomeAccordion tasks={trellaCompletedTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Sudah Dikerjakan" completedList />
+      <TrellaHomeAccordion tasks={visibleTrellaTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Hari Ini" />
+      <TrellaHomeAccordion tasks={visibleTrellaCompletedTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Sudah Dikerjakan" completedList />
 
       {/* 4. DIVIDER — pembatas antara daftar tugas dan data layer */}
       {hasAnyDone && (
@@ -2648,13 +2655,19 @@ function TabBeranda({
         </div>
       )}
 
-      {amal.length === 0 && (
+      {searchQuery && searchResultCount === 0 && (
+        <div className="rounded-2xl p-4 text-center text-sm mt-3"
+             style={{ background: 'var(--soft)', color: 'var(--muted)' }}>
+          Tidak ada amal atau tugas yang cocok dengan “{searchText.trim()}”.
+        </div>
+      )}
+
+      {!searchQuery && amal.length === 0 && (
         <div className="rounded-2xl p-4 text-center text-xs leading-relaxed mb-4 mt-4"
              style={{ background: 'var(--soft)', color: 'var(--muted)' }}>
           Tip: gunakan tombol ◀ ▶ di header untuk simulasi hari maju/mundur dan melihat perilaku sistem.
         </div>
       )}
-      </>}
     </div>
   );
 }
