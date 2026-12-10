@@ -84,7 +84,141 @@ const sifatLabel = a => SIFAT_INFO[a.sifat].label + (hasHaqiqi(a) && isHaqiqi(a)
    amal.versi = [{ mulai: <kunci periode>, sifat, nilai, haqiqi, nilaiDosa, defaultChecked, deadline* }]
    Versi berlaku untuk periode dengan kunci >= mulai. Amal tanpa `versi` = satu versi sejak awal.
    Field di level atas amal selalu mencerminkan versi terbaru. */
-const VERSI_FIELDS = ['sifat', 'nilai', 'haqiqi', 'nilaiDosa', 'defaultChecked', 'deadlineDay', 'deadlineDate', 'deadlineMonth'];
+const VERSI_FIELDS = ['sifat', 'nilai', 'haqiqi', 'nilaiDosa', 'defaultChecked', 'deadlineDay', 'deadlineDate', 'deadlineMonth', 'hariAktif', 'tanggalEksekusi', 'tanggalEksekusiList', 'deadlineTerpisah', 'executionDay', 'deadlineMingguanTerpisah', 'executionMonth', 'executionDate', 'deadlineTahunanTerpisah'];
+const NAMA_HARI = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+function getAmalActiveDays(amal) {
+  const days = Array.isArray(amal?.hariAktif) ? amal.hariAktif.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+  return days.length ? [...new Set(days)].sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
+}
+function getAmalMonthlyExecutionDays(amal) {
+  const raw = Array.isArray(amal?.tanggalEksekusiList)
+    ? amal.tanggalEksekusiList
+    : [amal?.tanggalEksekusi ?? 1];
+  const days = raw.map(Number).filter(d => Number.isInteger(d) && d >= 1 && d <= 31);
+  return days.length ? [...new Set(days)].sort((a, b) => a - b) : [1];
+}
+// Data lama tetap mempertahankan perilaku deadline yang sudah tersimpan.
+function isAmalMonthlyDeadlineSeparate(amal) {
+  return typeof amal?.deadlineTerpisah === 'boolean' ? amal.deadlineTerpisah : true;
+}
+function getAmalWeeklyExecutionDay(amal) {
+  const day = Number(amal?.executionDay);
+  return Number.isInteger(day) && day >= 0 && day <= 6 ? day : 0;
+}
+function isAmalWeeklyDeadlineSeparate(amal) {
+  if (typeof amal?.deadlineMingguanTerpisah === 'boolean') return amal.deadlineMingguanTerpisah;
+  return Number(amal?.deadlineDay ?? 6) !== getAmalWeeklyExecutionDay(amal);
+}
+function getAmalAnnualExecution(amal, year) {
+  const month = Number(amal?.executionMonth ?? amal?.deadlineMonth ?? 12);
+  const day = Number(amal?.executionDate ?? amal?.deadlineDate ?? 31);
+  const safeMonth = Math.min(12, Math.max(1, Number.isInteger(month) ? month : 12));
+  return new Date(year, safeMonth - 1, clampDayInMonth(year, safeMonth - 1, day));
+}
+function getAmalAnnualDeadline(amal, year) {
+  if (amal?.deadlineTahunanTerpisah === false) return getAmalAnnualExecution(amal, year);
+  const month = Number(amal?.deadlineMonth ?? amal?.executionMonth ?? 12);
+  const day = Number(amal?.deadlineDate ?? amal?.executionDate ?? 31);
+  const safeMonth = Math.min(12, Math.max(1, Number.isInteger(month) ? month : 12));
+  return new Date(year, safeMonth - 1, clampDayInMonth(year, safeMonth - 1, day));
+}
+function isAmalScheduledForPeriod(amal, periodKey) {
+  if (amal?.periode !== 'harian') return true;
+  return getAmalActiveDays(amal).includes(fromKey(periodKey).getDay());
+}
+function isAmalVisibleOnDate(amal, date) {
+  if (amal?.periode === 'harian') return getAmalActiveDays(amal).includes(date.getDay());
+  if (amal?.periode === 'mingguan') {
+    const weekStart = startOfDay(fromKey(getCurrentPeriodKey(amal, date)));
+    const executionDay = getAmalWeeklyExecutionDay(amal);
+    const deadlineDay = isAmalWeeklyDeadlineSeparate(amal) ? Number(amal.deadlineDay ?? 6) : executionDay;
+    const execution = new Date(weekStart); execution.setDate(execution.getDate() + executionDay);
+    const deadline = new Date(weekStart); deadline.setDate(deadline.getDate() + deadlineDay);
+    return startOfDay(date) >= execution && startOfDay(date) <= deadline;
+  }
+  if (amal?.periode === 'bulanan') {
+    const year = date.getFullYear(), month = date.getMonth();
+    const last = new Date(year, month + 1, 0).getDate();
+    const executions = getAmalMonthlyExecutionDays(amal).map(day => Math.min(day, last));
+    if (!isAmalMonthlyDeadlineSeparate(amal)) return executions.includes(date.getDate());
+    const firstExecution = Math.min(...executions);
+    const deadlineDay = Math.min(Math.max(1, Number(amal.deadlineDate ?? 28)), last);
+    return date.getDate() >= firstExecution && date.getDate() <= deadlineDay;
+  }
+  if (amal?.periode === 'tahunan') {
+    const year = date.getFullYear();
+    const execution = getAmalAnnualExecution(amal, year);
+    const deadline = getAmalAnnualDeadline(amal, year);
+    return startOfDay(date) >= startOfDay(execution) && startOfDay(date) <= startOfDay(deadline);
+  }
+  return true;
+}
+function getTrellaRepeatDays(card) {
+  const days = Array.isArray(card?.repeatDays) ? card.repeatDays.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+  return days.length ? [...new Set(days)].sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
+}
+function clampDayInMonth(year, monthIndex, day) {
+  const last = new Date(year, monthIndex + 1, 0).getDate();
+  return Math.min(Math.max(1, Number(day) || 1), last);
+}
+function formatLocalDateTime(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+function addCalendarDays(date, amount) {
+  const out = new Date(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes());
+  out.setDate(out.getDate() + amount);
+  return out;
+}
+function nextDateForWeekdays(afterDate, days) {
+  const allowed = new Set(days?.length ? days : [0, 1, 2, 3, 4, 5, 6]);
+  const out = new Date(afterDate.getFullYear(), afterDate.getMonth(), afterDate.getDate());
+  for (let i = 1; i <= 7; i++) {
+    const candidate = addCalendarDays(out, i);
+    if (allowed.has(candidate.getDay())) return candidate;
+  }
+  return addCalendarDays(out, 1);
+}
+function createNextTrellaOccurrence(card, columnId, referenceDate) {
+  if (!card?.repeat || card.repeat === 'none') return null;
+  const startText = card.startAt || '';
+  const startDate = startText ? fromKey(startText.slice(0, 10)) : (card.dueDate ? fromKey(card.dueDate) : startOfDay(referenceDate || new Date()));
+  const timeSource = startText && startText.includes('T') ? new Date(startText) : new Date(startDate);
+  const ref = startOfDay(referenceDate || new Date());
+  const anchor = ref > startDate ? ref : startDate;
+  const dueDate = card.dueDate ? fromKey(card.dueDate) : null;
+  const dueOffset = dueDate ? Math.max(0, Math.round((startOfDay(dueDate) - startOfDay(startDate)) / 86400000)) : 0;
+  let nextStartDay;
+  let nextDueDay = null;
+  if (card.repeat === 'daily') {
+    nextStartDay = nextDateForWeekdays(anchor, getTrellaRepeatDays(card));
+    if (dueDate) nextDueDay = addCalendarDays(nextStartDay, dueOffset);
+  } else if (card.repeat === 'weekly') {
+    nextStartDay = nextDateForWeekdays(anchor, [startDate.getDay()]);
+    if (dueDate) nextDueDay = addCalendarDays(nextStartDay, dueOffset);
+  } else if (card.repeat === 'monthly') {
+    const monthBase = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1);
+    const execDay = Number(card.repeatExecutionDate) || startDate.getDate();
+    nextStartDay = new Date(monthBase.getFullYear(), monthBase.getMonth(), clampDayInMonth(monthBase.getFullYear(), monthBase.getMonth(), execDay), timeSource.getHours(), timeSource.getMinutes());
+    if (dueDate) {
+      const dueDay = Number(dueDate.getDate());
+      const safeDueDay = Math.max(clampDayInMonth(monthBase.getFullYear(), monthBase.getMonth(), dueDay), nextStartDay.getDate());
+      nextDueDay = new Date(monthBase.getFullYear(), monthBase.getMonth(), clampDayInMonth(monthBase.getFullYear(), monthBase.getMonth(), safeDueDay));
+    }
+  } else if (card.repeat === 'yearly') {
+    const year = anchor.getFullYear() + 1;
+    nextStartDay = new Date(year, startDate.getMonth(), clampDayInMonth(year, startDate.getMonth(), startDate.getDate()), timeSource.getHours(), timeSource.getMinutes());
+    if (dueDate) nextDueDay = new Date(year, dueDate.getMonth(), clampDayInMonth(year, dueDate.getMonth(), dueDate.getDate()));
+  } else return null;
+  nextStartDay.setHours(timeSource.getHours(), timeSource.getMinutes(), 0, 0);
+  return {
+    ...card, id: trellaId('card'), columnId: columnId || card.columnId,
+    startAt: formatLocalDateTime(nextStartDay), dueDate: nextDueDay ? toKey(nextDueDay) : '',
+    checklist: (card.checklist || []).map(x => ({ ...x, id: trellaId('check'), done: false })),
+    completed: false, completedAt: '', archived: false, archivedAt: '', repeatNextCreated: false,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), parentId: card.parentId || null,
+  };
+}
 function verAt(a, pk) {
   const vs = a.versi;
   if (!Array.isArray(vs) || vs.length === 0) return a;
@@ -114,8 +248,12 @@ function periodKeyLabel(periode, pk) {
 const versiSig = v => JSON.stringify([
   v.sifat, Number(v.nilai), isHaqiqi(v), Number(nilaiDosa(v)), !!v.defaultChecked,
   v.periode === 'mingguan' ? Number(v.deadlineDay ?? 6) : null,
-  v.periode === 'bulanan' ? Number(v.deadlineDate ?? 28) : null,
+  v.periode === 'bulanan' && isAmalMonthlyDeadlineSeparate(v) ? Number(v.deadlineDate ?? 28) : null,
   v.periode === 'tahunan' ? [Number(v.deadlineMonth ?? 12), Number(v.deadlineDate ?? 31)] : null,
+  v.periode === 'harian' ? getAmalActiveDays(v) : null,
+  v.periode === 'mingguan' ? [getAmalWeeklyExecutionDay(v), isAmalWeeklyDeadlineSeparate(v), Number(v.deadlineDay ?? 6)] : null,
+  v.periode === 'bulanan' ? [getAmalMonthlyExecutionDays(v), isAmalMonthlyDeadlineSeparate(v)] : null,
+  v.periode === 'tahunan' ? [Number(v.executionMonth ?? v.deadlineMonth ?? 12), Number(v.executionDate ?? v.deadlineDate ?? 31), !!v.deadlineTahunanTerpisah, Number(v.deadlineMonth ?? 12), Number(v.deadlineDate ?? 31)] : null,
 ]);
 
 const BULAN_PENDEK = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
@@ -170,7 +308,7 @@ function isSuccess(a, r) {
 const SATUAN_PERIODE = { harian: 'hari', mingguan: 'minggu', bulanan: 'bulan', tahunan: 'tahun' };
 // Konsistensi: jumlah periode berturut-turut tanpa bolong; satu bolong -> kembali 0
 function computeConsistency(a, records, now) {
-  const keys = getAllPeriodKeys(a, now);
+  const keys = getAllPeriodKeys(a, now).filter(pk => isAmalScheduledForPeriod(verAt(a, pk), pk));
   let n = 0;
   for (let i = keys.length - 1; i >= 0; i--) {
     const v = verAt(a, keys[i]);
@@ -182,7 +320,7 @@ function computeConsistency(a, records, now) {
 }
 // Rekor terbaik: rangkaian periode berturut-turut tanpa bolong yang pernah dicapai
 function computeBestStreak(a, records, now) {
-  const keys = getAllPeriodKeys(a, now);
+  const keys = getAllPeriodKeys(a, now).filter(pk => isAmalScheduledForPeriod(verAt(a, pk), pk));
   let best = 0, run = 0;
   for (let i = 0; i < keys.length; i++) {
     const v = verAt(a, keys[i]);
@@ -232,7 +370,8 @@ function getDeadlineDate(amal, periodKey) {
   if (amal.periode === 'mingguan') {
     const [y,m,d] = periodKey.split('-').map(Number);
     const sun = new Date(y, m-1, d);
-    const dd = amal.deadlineDay ?? 6;
+    const executionDay = getAmalWeeklyExecutionDay(amal);
+    const dd = isAmalWeeklyDeadlineSeparate(amal) ? Number(amal.deadlineDay ?? 6) : executionDay;
     const dl = new Date(sun); dl.setDate(dl.getDate() + dd);
     dl.setHours(23, 55, 0);
     return dl;
@@ -240,14 +379,18 @@ function getDeadlineDate(amal, periodKey) {
   if (amal.periode === 'bulanan') {
     const [y,m] = periodKey.split('-').map(Number);
     const last = new Date(y, m, 0).getDate();
-    const dd = Math.min(amal.deadlineDate ?? 28, last);
+    const selectedDays = getAmalMonthlyExecutionDays(amal).map(day => Math.min(day, last));
+    const rawDeadline = isAmalMonthlyDeadlineSeparate(amal)
+      ? Number(amal.deadlineDate ?? 28)
+      : Math.max(...selectedDays);
+    const dd = Math.min(Math.max(1, rawDeadline), last);
     return new Date(y, m-1, dd, 23, 55, 0);
   }
   if (amal.periode === 'tahunan') {
     const y = Number(periodKey);
-    const m = amal.deadlineMonth ?? 12;
-    const d = amal.deadlineDate ?? 31;
-    return new Date(y, m-1, d, 23, 55, 0);
+    const deadline = getAmalAnnualDeadline(amal, y);
+    deadline.setHours(23, 55, 0, 0);
+    return deadline;
   }
   return new Date();
 }
@@ -281,6 +424,7 @@ function computeEntries(amalList, records, now = new Date()) {
     keys.forEach(pk => {
       const record = records[amal.id]?.[pk];
       const v = verAt(amal, pk);
+      if (!isAmalScheduledForPeriod(v, pk)) return;
       const checked = effChecked(v, record);
       const bonus = record?.bonus || 0;
       const deadline = getDeadlineDate(v, pk);
@@ -707,6 +851,7 @@ function buildDayMap(amalList, records, simDate) {
       if (!r && a.periode !== 'harian') return;
       if (a.periode === 'harian' && pk > todayKey) return;
       const v = verAt(a, pk);
+      if (!isAmalScheduledForPeriod(v, pk)) return;
       const checked = effChecked(v, r);
       const k = a.periode === 'harian' ? pk : (checked ? (r.tanggalCheck || r.tanggalUpdate) : r.tanggalUpdate);
       if (!k) return;
@@ -1273,9 +1418,17 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
   const [haqiqi, setHaqiqi] = useState(initial ? initial.haqiqi !== false : false);
   const [dosa, setDosa] = useState(initial ? nilaiDosa(initial) : 1);
   const [periode, setPeriode] = useState(initial?.periode || 'harian');
-  const [deadlineDay, setDeadlineDay] = useState(initial?.deadlineDay ?? 6);
+  const [executionDay, setExecutionDay] = useState(initial?.executionDay ?? 0);
+  const [deadlineDay, setDeadlineDay] = useState(initial?.deadlineDay ?? initial?.executionDay ?? 0);
+  const [deadlineMingguanTerpisah, setDeadlineMingguanTerpisah] = useState(() => initial ? isAmalWeeklyDeadlineSeparate(initial) : false);
   const [deadlineDate, setDeadlineDate] = useState(initial?.deadlineDate ?? 28);
   const [deadlineMonth, setDeadlineMonth] = useState(initial?.deadlineMonth ?? 12);
+  const [executionMonth, setExecutionMonth] = useState(initial?.executionMonth ?? initial?.deadlineMonth ?? 1);
+  const [executionDate, setExecutionDate] = useState(initial?.executionDate ?? initial?.deadlineDate ?? 1);
+  const [deadlineTahunanTerpisah, setDeadlineTahunanTerpisah] = useState(() => !!initial?.deadlineTahunanTerpisah);
+  const [hariAktif, setHariAktif] = useState(() => getAmalActiveDays(initial || {}));
+  const [tanggalEksekusiList, setTanggalEksekusiList] = useState(() => getAmalMonthlyExecutionDays(initial || {}));
+  const [deadlineTerpisah, setDeadlineTerpisah] = useState(() => initial ? isAmalMonthlyDeadlineSeparate(initial) : false);
   const [defaultChecked, setDefaultChecked] = useState(!!initial?.defaultChecked);
   const [dcTouched, setDcTouched] = useState(!!initial);
   const [mulai, setMulai] = useState('berikutnya');
@@ -1287,6 +1440,18 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
     const separate = hasHaqiqi({ sifat }) && !haqiqi;
     const nd = Number(dosa);
     if (sifat !== 'mubah' && separate && (!nd || nd <= 0)) { alert('Nilai dosa harus > 0'); return; }
+    if (periode === 'harian' && hariAktif.length === 0) { alert('Pilih minimal satu hari aktif.'); return; }
+    if (periode === 'bulanan' && (!tanggalEksekusiList.length || tanggalEksekusiList.some(day => !Number.isInteger(Number(day)) || Number(day) < 1 || Number(day) > 31))) { alert('Pilih minimal satu tanggal eksekusi antara 1 sampai 31.'); return; }
+    if (periode === 'bulanan' && deadlineTerpisah && (!Number.isInteger(Number(deadlineDate)) || Number(deadlineDate) < 1 || Number(deadlineDate) > 31)) { alert('Tanggal deadline harus berada di antara 1 sampai 31.'); return; }
+    if (periode === 'bulanan' && deadlineTerpisah && Math.max(...tanggalEksekusiList.map(Number)) > Number(deadlineDate)) { alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi terakhir.'); return; }
+    if (periode === 'mingguan' && deadlineMingguanTerpisah && Number(deadlineDay) < Number(executionDay)) { alert('Hari deadline tidak boleh lebih awal daripada hari eksekusi.'); return; }
+    if (periode === 'tahunan') {
+      const em = Number(executionMonth), ed = Number(executionDate);
+      const dm = deadlineTahunanTerpisah ? Number(deadlineMonth) : em;
+      const dd = deadlineTahunanTerpisah ? Number(deadlineDate) : ed;
+      if (![em,dm].every(v => Number.isInteger(v) && v >= 1 && v <= 12) || ![ed,dd].every(v => Number.isInteger(v) && v >= 1 && v <= 31)) { alert('Bulan harus 1–12 dan tanggal harus 1–31.'); return; }
+      if (deadlineTahunanTerpisah && dm * 100 + dd < em * 100 + ed) { alert('Deadline tahunan tidak boleh lebih awal daripada tanggal eksekusi.'); return; }
+    }
     if (initial && mulai === 'koreksi' && !window.confirm('Koreksi akan mengubah skor SELURUH riwayat amal ini, termasuk periode yang sudah lewat. Lanjutkan?')) return;
     onSave({
       nama: nama.trim(),
@@ -1295,9 +1460,18 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
       haqiqi,
       nilaiDosa: sifat === 'mubah' ? 0 : separate ? nd : n,
       periode,
-      deadlineDay: Number(deadlineDay),
-      deadlineDate: Number(deadlineDate),
-      deadlineMonth: Number(deadlineMonth),
+      executionDay: periode === 'mingguan' ? Number(executionDay) : (initial?.executionDay ?? 0),
+      deadlineDay: periode === 'mingguan' ? (deadlineMingguanTerpisah ? Number(deadlineDay) : Number(executionDay)) : (initial?.deadlineDay ?? 6),
+      deadlineMingguanTerpisah: periode === 'mingguan' ? !!deadlineMingguanTerpisah : (typeof initial?.deadlineMingguanTerpisah === 'boolean' ? initial.deadlineMingguanTerpisah : undefined),
+      deadlineDate: periode === 'tahunan' ? (deadlineTahunanTerpisah ? Number(deadlineDate) : Number(executionDate)) : Number(deadlineDate),
+      deadlineMonth: periode === 'tahunan' ? (deadlineTahunanTerpisah ? Number(deadlineMonth) : Number(executionMonth)) : Number(deadlineMonth),
+      executionMonth: periode === 'tahunan' ? Number(executionMonth) : (initial?.executionMonth ?? initial?.deadlineMonth ?? 1),
+      executionDate: periode === 'tahunan' ? Number(executionDate) : (initial?.executionDate ?? initial?.deadlineDate ?? 1),
+      deadlineTahunanTerpisah: periode === 'tahunan' ? !!deadlineTahunanTerpisah : (typeof initial?.deadlineTahunanTerpisah === 'boolean' ? initial.deadlineTahunanTerpisah : undefined),
+      hariAktif: periode === 'harian' ? [...hariAktif].sort((a, b) => a - b) : getAmalActiveDays(initial || {}),
+      tanggalEksekusi: periode === 'bulanan' ? Math.min(...tanggalEksekusiList.map(Number)) : (initial?.tanggalEksekusi ?? 1),
+      tanggalEksekusiList: periode === 'bulanan' ? [...tanggalEksekusiList].map(Number).sort((a, b) => a - b) : (Array.isArray(initial?.tanggalEksekusiList) ? [...initial.tanggalEksekusiList] : undefined),
+      deadlineTerpisah: periode === 'bulanan' ? !!deadlineTerpisah : (typeof initial?.deadlineTerpisah === 'boolean' ? initial.deadlineTerpisah : undefined),
       defaultChecked: sifat === 'mubah' ? false : defaultChecked,
     }, initial ? mulai : undefined);
   };
@@ -1425,52 +1599,116 @@ function AmalForm({ initial, onSave, onCancel, periodeInfo }) {
           ))}
         </div>
 
+        {periode === 'harian' && (
+          <div className="rounded-xl p-3 mb-3" style={{ background: 'var(--soft)' }}>
+            <label className="block text-xs font-semibold mb-2" style={{ color: 'var(--muted)' }}>Tampilkan pada hari</label>
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+              {NAMA_HARI.map((nm, i) => {
+                const active = hariAktif.includes(i);
+                return <label key={i} className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-[11px] font-semibold cursor-pointer" style={{ background: active ? 'var(--accent)' : 'var(--card)', color: active ? 'var(--accent-text)' : 'var(--text)', border: '1px solid var(--line)' }}>
+                  <input type="checkbox" checked={active} onChange={e => setHariAktif(days => e.target.checked ? [...days, i].sort((a,b)=>a-b) : days.filter(d => d !== i))} className="sr-only" />
+                  <span>{active ? '✓' : '○'}</span><span>{nm}</span>
+                </label>;
+              })}
+            </div>
+            <div className="text-[10px] mt-2" style={{ color: 'var(--muted)' }}>Amal hanya muncul di Beranda pada hari yang dipilih. Data lama tanpa pilihan hari dianggap aktif setiap hari.</div>
+          </div>
+        )}
+
         {periode === 'mingguan' && (
-          <div>
-            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Deadline (hari)</label>
+          <div className="rounded-xl p-3 mb-3" style={{ background: 'var(--soft)' }}>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Hari eksekusi</label>
             <div className="grid grid-cols-7 gap-1 mb-3">
               {['Min','Sen','Sel','Rab','Kam','Jum','Sab'].map((nm, i) => (
-                <button key={i} onClick={() => setDeadlineDay(i)}
-                        className="py-2 rounded-lg text-xs font-semibold transition active:scale-95"
-                        style={{
-                          background: deadlineDay === i ? 'var(--accent)' : 'var(--soft)',
-                          color: deadlineDay === i ? 'var(--accent-text)' : 'var(--text)',
-                        }}>
-                  {nm}
-                </button>
+                <button key={i} type="button" onClick={() => { setExecutionDay(i); if (!deadlineMingguanTerpisah) setDeadlineDay(i); }}
+                        className="py-2 rounded-lg text-xs font-semibold"
+                        style={{background:executionDay===i?'var(--accent)':'var(--card)',color:executionDay===i?'var(--accent-text)':'var(--text)',border:'1px solid var(--line)'}}>{nm}</button>
               ))}
             </div>
+            <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer mb-2">
+              <input type="checkbox" checked={deadlineMingguanTerpisah} onChange={e => {
+                const enabled=e.target.checked; setDeadlineMingguanTerpisah(enabled);
+                if (enabled && Number(deadlineDay) < Number(executionDay)) setDeadlineDay(executionDay);
+                if (!enabled) setDeadlineDay(executionDay);
+              }} style={{accentColor:'var(--accent)'}} />
+              <span>Deadline di hari terpisah</span>
+            </label>
+            {deadlineMingguanTerpisah && <>
+              <label className="block text-xs font-semibold mb-1.5" style={{color:'var(--muted)'}}>Hari deadline</label>
+              <div className="grid grid-cols-7 gap-1">
+                {['Min','Sen','Sel','Rab','Kam','Jum','Sab'].map((nm,i) => <button key={i} type="button" disabled={i < executionDay} onClick={() => setDeadlineDay(i)} className="py-2 rounded-lg text-xs font-semibold disabled:opacity-35" style={{background:deadlineDay===i?'var(--accent)':'var(--card)',color:deadlineDay===i?'var(--accent-text)':'var(--text)',border:'1px solid var(--line)'}}>{nm}</button>)}
+              </div>
+            </>}
+            <div className="text-[10px] mt-2" style={{color:'var(--muted)'}}>{deadlineMingguanTerpisah ? 'Amal tampil dari hari eksekusi sampai hari deadline.' : 'Tanpa deadline terpisah: deadline otomatis sama dengan hari eksekusi.'}</div>
           </div>
         )}
 
         {periode === 'bulanan' && (
-          <div>
-            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Deadline (tanggal)</label>
-            <input
-              type="number" min="1" max="31" value={deadlineDate}
-              onChange={e => setDeadlineDate(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl text-sm mb-3"
-              style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+          <div className="rounded-xl p-3 mb-3" style={{ background: 'var(--soft)' }}>
+            <div className={'grid gap-2 items-end ' + (deadlineTerpisah ? 'grid-cols-2' : 'grid-cols-1')}>
+              <div className="min-w-0">
+                <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--muted)' }}>Tanggal eksekusi</label>
+                <div className="min-h-10 rounded-lg px-2 py-2 text-xs font-semibold break-words" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+                  {tanggalEksekusiList.length ? tanggalEksekusiList.slice().sort((a,b)=>a-b).join(', ') : 'Pilih tanggal'}
+                </div>
+              </div>
+              {deadlineTerpisah && <div className="min-w-0">
+                <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--muted)' }}>Deadline</label>
+                <input type="number" min="1" max="31" value={deadlineDate}
+                  onChange={e => setDeadlineDate(e.target.value)}
+                  className="w-full min-h-10 px-2 py-2 rounded-lg text-xs"
+                  style={{ background: 'var(--card)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+              </div>}
+            </div>
+            <label className="flex items-center gap-2 mt-2.5 text-[11px] font-semibold cursor-pointer">
+              <input type="checkbox" checked={deadlineTerpisah} onChange={e => {
+                const enabled = e.target.checked;
+                setDeadlineTerpisah(enabled);
+                if (enabled && tanggalEksekusiList.length) setDeadlineDate(Math.max(...tanggalEksekusiList.map(Number)));
+              }} style={{ accentColor: 'var(--accent)' }} />
+              <span>Deadline terpisah</span>
+            </label>
+            <div className="text-[10px] mt-1 mb-2" style={{ color: 'var(--muted)' }}>
+              {deadlineTerpisah ? 'Tugas tampil mulai tanggal eksekusi paling awal sampai deadline pukul 23.55.' : 'Tanpa deadline terpisah: tugas hanya tampil pada tanggal yang dipilih; deadline mengikuti tanggal pilihan terakhir pukul 23.55.'}
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {Array.from({ length: 31 }, (_, i) => i + 1).map(day => {
+                const active = tanggalEksekusiList.includes(day);
+                return <button key={day} type="button" onClick={() => {
+                  const next = active ? tanggalEksekusiList.filter(d => d !== day) : [...tanggalEksekusiList, day].sort((a,b)=>a-b);
+                  setTanggalEksekusiList(next);
+                  if (deadlineTerpisah && next.length) setDeadlineDate(current => Math.max(Number(current) || 1, ...next));
+                }} className="py-1.5 rounded-md text-[11px] font-semibold" style={{ background: active ? 'var(--accent)' : 'var(--card)', color: active ? 'var(--accent-text)' : 'var(--text)', border: '1px solid var(--line)' }}>
+                  {active ? '✓ ' : ''}{day}
+                </button>;
+              })}
+            </div>
           </div>
         )}
 
         {periode === 'tahunan' && (
-          <div>
-            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>Deadline (bulan & tanggal)</label>
+          <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)'}}>
+            <label className="block text-xs font-semibold mb-1.5" style={{color:'var(--muted)'}}>Tanggal eksekusi tahunan</label>
             <div className="grid grid-cols-2 gap-2 mb-3">
-              <input
-                type="number" min="1" max="12" value={deadlineMonth}
-                onChange={e => setDeadlineMonth(e.target.value)}
-                placeholder="Bulan"
-                className="w-full px-3 py-2.5 rounded-xl text-sm"
-                style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
-              <input
-                type="number" min="1" max="31" value={deadlineDate}
-                onChange={e => setDeadlineDate(e.target.value)}
-                placeholder="Tanggal"
-                className="w-full px-3 py-2.5 rounded-xl text-sm"
-                style={{ background: 'var(--soft)', color: 'var(--text)', border: '1px solid var(--line)' }} />
+              <select value={executionMonth} onChange={e=>{setExecutionMonth(Number(e.target.value));if(!deadlineTahunanTerpisah)setDeadlineMonth(Number(e.target.value));}} className="w-full px-3 py-2.5 rounded-xl text-sm" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>
+                {BULAN.map((name,i)=><option key={i} value={i+1}>{name}</option>)}
+              </select>
+              <input type="number" min="1" max="31" value={executionDate} onChange={e=>{setExecutionDate(e.target.value);if(!deadlineTahunanTerpisah)setDeadlineDate(e.target.value);}} placeholder="Tanggal" className="w-full px-3 py-2.5 rounded-xl text-sm" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}} />
             </div>
+            <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer mb-2">
+              <input type="checkbox" checked={deadlineTahunanTerpisah} onChange={e=>{const enabled=e.target.checked;setDeadlineTahunanTerpisah(enabled);setDeadlineMonth(Number(executionMonth));setDeadlineDate(Number(executionDate));}} style={{accentColor:'var(--accent)'}} />
+              <span>Deadline di tanggal terpisah</span>
+            </label>
+            {deadlineTahunanTerpisah && <>
+              <label className="block text-xs font-semibold mb-1.5" style={{color:'var(--muted)'}}>Tanggal deadline tahunan</label>
+              <div className="grid grid-cols-2 gap-2">
+                <select value={deadlineMonth} onChange={e=>setDeadlineMonth(Number(e.target.value))} className="w-full px-3 py-2.5 rounded-xl text-sm" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>
+                  {BULAN.map((name,i)=><option key={i} value={i+1}>{name}</option>)}
+                </select>
+                <input type="number" min="1" max="31" value={deadlineDate} onChange={e=>setDeadlineDate(e.target.value)} placeholder="Tanggal" className="w-full px-3 py-2.5 rounded-xl text-sm" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}} />
+              </div>
+            </>}
+            <div className="text-[10px] mt-2" style={{color:'var(--muted)'}}>{deadlineTahunanTerpisah?'Amal tampil setiap tahun dari tanggal eksekusi sampai tanggal deadline.':'Tanpa deadline terpisah: tanggal deadline otomatis sama dengan tanggal eksekusi.'}</div>
           </div>
         )}
 
@@ -2095,15 +2333,17 @@ function AmalAccordion({ item, expanded, onToggleExpand, onClickAmal, chartData,
 /* ============================================================
    KOMPONEN: ACCORDION DONE (amal yang sudah dikerjakan)
    ============================================================ */
-function DoneAccordion({ title, tone, items, expandedAmals, onToggleExpand, chartDataByAmal, onEdit, onOpenFull }) {
-  const [open, setOpen] = useState(true);
+function DoneAccordion({ title, tone, items, expandedAmals, onToggleExpand, chartDataByAmal, onEdit, onOpenFull, defaultOpen = true, forceOpen = false }) {
+  const [openState, setOpen] = useState(defaultOpen);
+  // forceOpen hanya membuka tampilan sementara (mis. saat pencarian), tanpa mengubah pilihan user
+  const open = openState || forceOpen;
   if (items.length === 0) return null;
 
   return (
     <div className="rounded-2xl overflow-hidden mb-2"
          style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
       <button
-        onClick={() => setOpen(o => !o)}
+        onClick={() => { if (!forceOpen) setOpen(o => !o); }}
         className="w-full flex items-center justify-between px-3 py-2.5 active:opacity-70 transition">
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold uppercase tracking-wide" style={{ color: tone === 'fail' ? 'var(--neg)' : 'var(--pos)' }}>
@@ -2422,6 +2662,26 @@ function Header({ tab, simDate, simIsToday, onOpenMenu, onPrevDay, onToday, onNe
 /* ============================================================
    KOMPONEN: TAB BERANDA
    ============================================================ */
+function PeriodHomeAccordion({ title, items, expandedAmals, onToggleExpand, onClickAmal, chartDataByAmal, onOpenFull, icon = '🗓️', forceOpen = false }) {
+  const [openState, setOpen] = useState(false);
+  // forceOpen hanya membuka tampilan sementara (mis. saat pencarian), tanpa mengubah pilihan user
+  const open = openState || forceOpen;
+  if (!items || items.length === 0) return null;
+  return <div className="mt-3 mb-3 rounded-2xl overflow-hidden" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+    <button onClick={() => { if (!forceOpen) setOpen(v => !v); }} className="w-full flex items-center gap-2 p-3 text-left">
+      <span className="text-base">{icon}</span>
+      <span className="flex-1 text-sm font-bold">{title}</span>
+      <span className="text-xs rounded-full px-2 py-1" style={{ background: 'var(--soft)', color: 'var(--muted)' }}>{items.length}</span>
+      <span className="text-xs" style={{ color: 'var(--muted)' }}>{open ? '▾' : '▸'}</span>
+    </button>
+    {open && <div className="px-2 pb-2 pt-1" style={{ borderTop: '1px solid var(--line)' }}>
+      {items.map(item => <AmalAccordion key={item.amal.id} item={item} expanded={!!expandedAmals[item.amal.id]} onToggleExpand={onToggleExpand}
+        onClickAmal={() => onClickAmal(item.amal, item.periodeKey)} chartData={chartDataByAmal[item.amal.id] || []}
+        onOpenFull={() => onOpenFull({ mode: 'single', amalId: item.amal.id })} />)}
+    </div>}
+  </div>;
+}
+
 function TrellaHomeAccordion({ tasks, onToggleTask, onOpenTask, title = 'Tugas Trella Hari Ini', completedList = false }) {
   const [expanded, setExpanded] = useState(true);
   if (!tasks || tasks.length === 0) return null;
@@ -2490,6 +2750,10 @@ function buildAmalSearchText(item, sourceAmal) {
   return [
     flattenSearchFields(sourceAmal), flattenSearchFields(current), flattenSearchFields(item.record),
     SIFAT_INFO[current.sifat]?.label || '', sifatMode, current.periode || '', statusText, versionsText,
+    current.periode === 'harian' ? getAmalActiveDays(current).map(day => NAMA_HARI[day]).join(' ') : '',
+    current.periode === 'mingguan' ? 'hari eksekusi ' + NAMA_HARI[getAmalWeeklyExecutionDay(current)] + ' hari deadline ' + NAMA_HARI[isAmalWeeklyDeadlineSeparate(current) ? Number(current.deadlineDay ?? 6) : getAmalWeeklyExecutionDay(current)] : '',
+    current.periode === 'bulanan' ? 'tanggal eksekusi ' + getAmalMonthlyExecutionDays(current).join(' ') + ' tanggal deadline ' + (isAmalMonthlyDeadlineSeparate(current) ? Number(current.deadlineDate ?? 28) : Math.max(...getAmalMonthlyExecutionDays(current))) : '',
+    current.periode === 'tahunan' ? 'tanggal eksekusi ' + Number(current.executionDate ?? current.deadlineDate ?? 31) + ' bulan eksekusi ' + Number(current.executionMonth ?? current.deadlineMonth ?? 12) + ' tanggal deadline ' + Number(current.deadlineDate ?? current.executionDate ?? 31) + ' bulan deadline ' + Number(current.deadlineMonth ?? current.executionMonth ?? 12) : '',
   ].join(' ');
 }
 function buildTrellaSearchText(task) {
@@ -2510,11 +2774,14 @@ function buildTrellaSearchText(task) {
   return [
     flattenSearchFields(task), flattenSearchFields(card), SIFAT_INFO[sifat]?.label || '',
     sifat, mode, repeatTerms, priorityTerms, statusTerms,
+    card.repeat === 'daily' ? getTrellaRepeatDays(card).map(day => NAMA_HARI[day]).join(' ') : '',
+    card.repeatExecutionDate ? 'tanggal eksekusi ' + card.repeatExecutionDate : '',
+    card.showInHome === 'dateRange' ? 'tampilkan pada tanggal rentang tanggal mulai sampai deadline' : '',
   ].join(' ');
 }
 
 function TabBeranda({
-  checklist, amal, records, simDate, summary, cumulativeChartData, chartDataByAmal,
+  checklist, periodChecklist = [], amal, records, simDate, summary, cumulativeChartData, chartDataByAmal,
   expandedAmals, onToggleExpand, onClickAmal, onEditDone, onOpenFull,
   trellaTasks, trellaCompletedTasks, onToggleTrellaTask, onOpenTrellaTask,
 }) {
@@ -2529,6 +2796,13 @@ function TabBeranda({
       return matchesSearchFields(buildAmalSearchText(item, sourceAmal), searchQuery);
     });
   }, [searchQuery, checklist, amal]);
+  const visiblePeriodChecklist = useMemo(() => {
+    if (!searchQuery) return periodChecklist;
+    return periodChecklist.filter(item => {
+      const sourceAmal = amal.find(a => a.id === item.amal.id) || item.amal;
+      return matchesSearchFields(buildAmalSearchText(item, sourceAmal), searchQuery);
+    });
+  }, [searchQuery, periodChecklist, amal]);
   const visibleTrellaTasks = useMemo(() => {
     if (!searchQuery) return trellaTasks || [];
     return (trellaTasks || []).filter(task => matchesSearchFields(buildTrellaSearchText(task), searchQuery));
@@ -2537,14 +2811,21 @@ function TabBeranda({
     if (!searchQuery) return trellaCompletedTasks || [];
     return (trellaCompletedTasks || []).filter(task => matchesSearchFields(buildTrellaSearchText(task), searchQuery));
   }, [searchQuery, trellaCompletedTasks]);
-  const searchResultCount = visibleChecklist.length + visibleTrellaTasks.length + visibleTrellaCompletedTasks.length;
+  const searchResultCount = new Set([...visibleChecklist, ...visiblePeriodChecklist].map(i => i.amal.id)).size + visibleTrellaTasks.length + visibleTrellaCompletedTasks.length;
 
   const nonDc = visibleChecklist.filter(i => !dcOf(i.amal));
-  const pending = nonDc.filter(i => !i.checked);
+  const periodNonDc = visiblePeriodChecklist.filter(i => !dcOf(i.amal));
+  // Daftar utama hanya berisi amal yang sedang berada dalam jendela tampilnya.
+  // Amal mingguan, bulanan, dan tahunan juga tetap punya accordion periode masing-masing.
+  const mainAmal = nonDc;
+  const pending = mainAmal.filter(i => !i.checked);
+  const pendingMingguan = periodNonDc.filter(i => i.amal.periode === 'mingguan' && !i.checked);
+  const pendingBulanan = periodNonDc.filter(i => i.amal.periode === 'bulanan' && !i.checked);
+  const pendingTahunan = periodNonDc.filter(i => i.amal.periode === 'tahunan' && !i.checked);
   const doneHarian = nonDc.filter(i => i.checked && i.amal.periode === 'harian');
-  const doneMingguan = nonDc.filter(i => i.checked && i.amal.periode === 'mingguan');
-  const doneBulanan = nonDc.filter(i => i.checked && i.amal.periode === 'bulanan');
-  const doneTahunan = nonDc.filter(i => i.checked && i.amal.periode === 'tahunan');
+  const doneMingguan = periodNonDc.filter(i => i.checked && i.amal.periode === 'mingguan');
+  const doneBulanan = periodNonDc.filter(i => i.checked && i.amal.periode === 'bulanan');
+  const doneTahunan = periodNonDc.filter(i => i.checked && i.amal.periode === 'tahunan');
   const dcOk = visibleChecklist.filter(i => dcOf(i.amal) && i.checked);
   const dcFail = visibleChecklist.filter(i => dcOf(i.amal) && !i.checked);
   const hasAnyDone = doneHarian.length + doneMingguan.length + doneBulanan.length + doneTahunan.length > 0;
@@ -2589,17 +2870,17 @@ function TabBeranda({
       </div>
 
       {/* 3. DAFTAR AMAL BELUM DIKERJAKAN — hasil pencarian tetap di posisi asal */}
-      {!searchQuery && checklist.length === 0 ? (
+      {!searchQuery && amal.filter(a => a.active !== false).length === 0 ? (
         <div className="rounded-2xl p-6 text-center text-sm leading-relaxed mb-4"
              style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--muted)' }}>
           <div className="text-3xl mb-2">🧭</div>
           <div className="font-semibold mb-1" style={{ color: 'var(--text)' }}>Belum ada amal</div>
           <div>Buka sidebar → "Tambah Amal" untuk mendaftarkan amal pertama Anda.</div>
         </div>
-      ) : nonDc.length === 0 ? null : !searchQuery && pending.length === 0 ? (
+      ) : mainAmal.length === 0 ? null : !searchQuery && pending.length === 0 ? (
         <div className="rounded-2xl p-4 text-center text-sm mb-4"
              style={{ background: 'var(--soft)', color: 'var(--pos)' }}>
-          ✓ Semua amal periode ini sudah dikerjakan. Kerja bagus!
+          ✓ Semua amal di daftar utama sudah dikerjakan. Kerja bagus!
         </div>
       ) : pending.length > 0 ? (
         <div>
@@ -2621,6 +2902,11 @@ function TabBeranda({
       <TrellaHomeAccordion tasks={visibleTrellaTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Hari Ini" />
       <TrellaHomeAccordion tasks={visibleTrellaCompletedTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Sudah Dikerjakan" completedList />
 
+      {/* Amal Mingguan, Bulanan, dan Tahunan punya accordion sendiri (tampil setiap hari, default tertutup). */}
+      <PeriodHomeAccordion title="Amal Mingguan" items={pendingMingguan} icon="📆" forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} onClickAmal={onClickAmal} chartDataByAmal={chartDataByAmal} onOpenFull={onOpenFull} />
+      <PeriodHomeAccordion title="Amal Bulanan" items={pendingBulanan} icon="🗓️" forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} onClickAmal={onClickAmal} chartDataByAmal={chartDataByAmal} onOpenFull={onOpenFull} />
+      <PeriodHomeAccordion title="Amal Tahunan" items={pendingTahunan} icon="📅" forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} onClickAmal={onClickAmal} chartDataByAmal={chartDataByAmal} onOpenFull={onOpenFull} />
+
       {/* 4. DIVIDER — pembatas antara daftar tugas dan data layer */}
       {hasAnyDone && (
         <hr style={{
@@ -2638,9 +2924,9 @@ function TabBeranda({
             Sudah Dikerjakan
           </div>
           <DoneAccordion title="Harian" items={doneHarian} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
-          <DoneAccordion title="Mingguan" items={doneMingguan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
-          <DoneAccordion title="Bulanan" items={doneBulanan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
-          <DoneAccordion title="Tahunan" items={doneTahunan} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Mingguan" items={doneMingguan} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Bulanan" items={doneBulanan} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Tahunan" items={doneTahunan} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
         </div>
       )}
 
@@ -2650,8 +2936,8 @@ function TabBeranda({
           <div className="text-[11px] font-bold uppercase mb-2 px-1 tracking-wide" style={{ color: 'var(--muted)' }}>
             Amal Tercentang Default
           </div>
-          <DoneAccordion title="Berhasil Ditinggalkan" items={dcOk} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
-          <DoneAccordion title="Gagal Ditinggalkan" tone="fail" items={dcFail} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Berhasil Ditinggalkan" items={dcOk} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Gagal Ditinggalkan" tone="fail" items={dcFail} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
         </div>
       )}
 
@@ -2802,6 +3088,31 @@ function computeTrellaEntries(boards, now = new Date()) {
   }));
   return entries.sort((a, b) => a.deadline - b.deadline);
 }
+function TrellaComposer({ form, setForm, onSave, onCancel }) {
+  const patch = next => setForm(current => ({ ...current, ...next }));
+  const days = getTrellaRepeatDays(form);
+  return <div className="rounded-xl p-3 mt-2 space-y-2" style={{background:'var(--card)',border:'1px solid var(--line)'}} id="sabarr">
+    <input autoFocus type="text" value={form.title} onChange={e=>patch({title:e.target.value})} placeholder="Judul kartu" className="w-full rounded-lg px-2.5 py-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} />
+    <div className="grid grid-cols-2 gap-2">
+      <label className="text-[10px] font-semibold">Mulai dikerjakan<input type="datetime-local" value={form.startAt} onChange={e=>patch({startAt:e.target.value})} className="w-full rounded-lg p-2 mt-1 text-[10px]" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>
+      <label className="text-[10px] font-semibold">Deadline<input type="date" value={form.dueDate} onChange={e=>patch({dueDate:e.target.value})} className="w-full rounded-lg p-2 mt-1 text-[10px]" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>
+    </div>
+    <label className="block text-[10px] font-semibold">Pengulangan tugas</label>
+    <select value={form.repeat} onChange={e=>{const repeat=e.target.value; const fallbackDay=form.startAt?Number(form.startAt.slice(8,10)):form.dueDate?Number(form.dueDate.slice(8,10)):1; patch({repeat,...(repeat==='monthly'&&!form.repeatExecutionDate?{repeatExecutionDate:fallbackDay}:{})});}} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
+      <option value="none">Tidak berulang</option><option value="daily">Harian (pilih hari)</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option><option value="yearly">Tahunan</option>
+    </select>
+    {form.repeat === 'daily' && <div className="rounded-lg p-2" style={{background:'var(--soft)'}}>
+      <div className="text-[10px] font-semibold mb-1.5">Ulangi pada hari</div>
+      <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">{NAMA_HARI.map((nm,i)=>{const active=days.includes(i);return <button key={i} type="button" onClick={()=>{if(active&&days.length===1)return;patch({repeatDays:active?days.filter(d=>d!==i):[...days,i].sort((a,b)=>a-b)});}} className="py-1.5 rounded-md text-[10px] font-semibold" style={{background:active?'var(--accent)':'var(--bg)',color:active?'var(--accent-text)':'var(--text)',border:'1px solid var(--line)'}}>{active?'✓ ':'○ '}{nm}</button>;})}</div>
+    </div>}
+    {form.repeat === 'monthly' && <label className="block text-[10px] font-semibold">Tanggal eksekusi setiap bulan<input type="number" min="1" max="31" value={form.repeatExecutionDate || (form.startAt ? Number(form.startAt.slice(8,10)) : form.dueDate ? Number(form.dueDate.slice(8,10)) : 1)} onChange={e=>patch({repeatExecutionDate:Math.min(31,Math.max(1,Number(e.target.value)||1))})} className="w-full rounded-lg p-2 mt-1 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>}
+    <div className="flex gap-2 pt-1">
+      <button type="button" onClick={onSave} disabled={!form.title.trim()} className="flex-1 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-40" style={{background:'var(--accent)',color:'var(--accent-text)'}}>＋ Simpan</button>
+      <button type="button" onClick={onCancel} className="rounded-lg px-3 py-2 text-xs" style={{background:'var(--soft)',color:'var(--text)'}}>Batal</button>
+    </div>
+  </div>;
+}
+
 function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate, openCard, onOpenCardHandled }) {
   const [boardId, setBoardId] = useState(data.boards[0]?.id || '');
   const [detail, setDetail] = useState(null);
@@ -2811,7 +3122,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
   const [dialogValue, setDialogValue] = useState('');
   const [composer, setComposer] = useState(null);
   const [columnMenuId, setColumnMenuId] = useState(null);
-  const [composerForm, setComposerForm] = useState({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
+  const [composerForm, setComposerForm] = useState({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none', repeatDays: [0,1,2,3,4,5,6], repeatExecutionDate: null });
   const board = data.boards.find(b => b.id === boardId) || data.boards[0];
   useEffect(() => { if (board && board.id !== boardId) setBoardId(board.id); }, [data.boards]);
   useEffect(() => { if (settingsOpen) setSettingsSection('menu'); }, [settingsOpen]);
@@ -2872,23 +3183,38 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
   };
   const addCard = (columnId, parentId = null) => {
     setComposer({ columnId, parentId });
-    setComposerForm({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none' });
+    setComposerForm({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none', repeatDays: [0,1,2,3,4,5,6], repeatExecutionDate: null });
   };
   const saveNewCard = () => {
     const title = composerForm.title.trim();
     if (!title || !composer) return;
+    const monthlyExecutionDay = Number(composerForm.repeatExecutionDate) || (composerForm.startAt ? Number(composerForm.startAt.slice(8,10)) : composerForm.dueDate ? Number(composerForm.dueDate.slice(8,10)) : 1);
+    const monthlyDeadlineDay = composerForm.dueDate ? Number(composerForm.dueDate.slice(8,10)) : 31;
+    if (composerForm.repeat === 'monthly' && monthlyExecutionDay > monthlyDeadlineDay) { alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.'); return; }
+    if (composerForm.repeat === 'daily' && getTrellaRepeatDays(composerForm).length === 0) { alert('Pilih minimal satu hari pengulangan.'); return; }
     const card = {
       id: trellaId('card'), title, description: composerForm.description.trim(),
       columnId: composer.columnId, parentId: composer.parentId, startAt: composerForm.startAt, dueDate: composerForm.dueDate,
       priority: composerForm.priority, labels: composerForm.labels.split(',').map(x => x.trim()).filter(Boolean),
       sifat: 'wajib', nilai: 1, haqiqi: false, nilaiDosa: 1, showInHome: undefined,
-      checklist: [], repeat: composerForm.repeat, completed: false, completedAt: '', archived: false, createdAt: new Date().toISOString()
+      checklist: [], repeat: composerForm.repeat, repeatDays: getTrellaRepeatDays(composerForm), repeatExecutionDate: monthlyExecutionDay,
+      completed: false, completedAt: '', archived: false, createdAt: new Date().toISOString()
     };
     updateBoard(b => ({ ...b, cards: [...b.cards, card] }));
     setComposer(null);
   };
   const updateCard = (id, patch) => updateBoard(b => ({ ...b, cards: b.cards.map(c => c.id === id ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c) }));
-  const setCardCompleted = (id, completed) => updateCard(id, { completed, completedAt: completed ? toKey(simDate || new Date()) : '' });
+  const setCardCompleted = (id, completed) => {
+    const current = board.cards.find(c => c.id === id);
+    if (!current) return;
+    const nextCard = completed && !current.completed && !current.archived && !current.repeatNextCreated
+      ? createNextTrellaOccurrence(current, board.columns[0]?.id || current.columnId, simDate || new Date())
+      : null;
+    updateBoard(b => ({ ...b, cards: [
+      ...b.cards.map(c => c.id === id ? { ...c, completed, completedAt: completed ? toKey(simDate || new Date()) : '', repeatNextCreated: nextCard ? true : c.repeatNextCreated, updatedAt: new Date().toISOString() } : c),
+      ...(nextCard ? [nextCard] : []),
+    ] }));
+  };
   const getTreeIds = id => {
     const found = [id];
     const walk = parent => board.cards.filter(c => c.parentId === parent).forEach(c => { found.push(c.id); walk(c.id); });
@@ -2911,27 +3237,14 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
   const moveCard = (card, columnId) => {
     const wasDone = card.columnId === board.columns[board.columns.length - 1]?.id;
     const willDone = columnId === board.columns[board.columns.length - 1]?.id;
-    let nextCard = null;
-    // Tugas berulang membuat salinan periode berikutnya ketika ditandai selesai.
-    if (!wasDone && willDone && card.repeat && card.repeat !== 'none' && card.dueDate) {
-      const next = new Date(card.dueDate + 'T12:00:00');
-      if (card.repeat === 'daily') next.setDate(next.getDate() + 1);
-      if (card.repeat === 'weekly') next.setDate(next.getDate() + 7);
-      if (card.repeat === 'monthly') next.setMonth(next.getMonth() + 1);
-      if (card.repeat === 'yearly') next.setFullYear(next.getFullYear() + 1);
-      let nextStartAt = card.startAt || '';
-      if (nextStartAt) {
-        const start = new Date(nextStartAt);
-        if (card.repeat === 'daily') start.setDate(start.getDate() + 1);
-        if (card.repeat === 'weekly') start.setDate(start.getDate() + 7);
-        if (card.repeat === 'monthly') start.setMonth(start.getMonth() + 1);
-        if (card.repeat === 'yearly') start.setFullYear(start.getFullYear() + 1);
-        const pad = n => String(n).padStart(2,'0');
-        nextStartAt = start.getFullYear()+'-'+pad(start.getMonth()+1)+'-'+pad(start.getDate())+'T'+pad(start.getHours())+':'+pad(start.getMinutes());
-      }
-      nextCard = { ...card, id: trellaId('card'), columnId: board.columns[0].id, startAt: nextStartAt, dueDate: toKey(next), checklist: (card.checklist || []).map(x => ({ ...x, id: trellaId('check'), done: false })), completed: false, completedAt: '', archived: false, archivedAt: '', createdAt: new Date().toISOString(), parentId: card.parentId || null };
-    }
-    updateBoard(b => ({ ...b, cards: [...b.cards.map(c => c.id === card.id ? { ...c, columnId, updatedAt: new Date().toISOString() } : c), ...(nextCard ? [nextCard] : [])] }));
+    const shouldCreateNext = !wasDone && willDone && !card.completed && !card.repeatNextCreated;
+    const nextCard = shouldCreateNext
+      ? createNextTrellaOccurrence(card, board.columns[0]?.id || card.columnId, simDate || new Date())
+      : null;
+    updateBoard(b => ({ ...b, cards: [
+      ...b.cards.map(c => c.id === card.id ? { ...c, columnId, completed: willDone, completedAt: willDone ? toKey(simDate || new Date()) : '', repeatNextCreated: nextCard ? true : c.repeatNextCreated, updatedAt: new Date().toISOString() } : c),
+      ...(nextCard ? [nextCard] : []),
+    ] }));
   };
   const activeCards = board.cards.filter(c => !c.archived);
   const visibleCards = board.cards.filter(c => !!c.archived === showArchived);
@@ -3013,11 +3326,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
           {activeCards.filter(c => c.columnId === col.id && !c.parentId).map(c => cardNode(c))}
           {activeCards.filter(c => c.columnId === col.id && !c.parentId).length === 0 && <div className="text-xs py-4 text-center" style={{ color: 'var(--muted)' }}>Belum ada kartu</div>}
         </div>
-        {composer && composer.columnId === col.id && !composer.parentId ? <div className="flex items-center gap-1.5 mt-2" id="sabarr">
-          <input autoFocus type="text" value={composerForm.title} onChange={e => setComposerForm(v => ({...v,title:e.target.value}))} onKeyDown={e => {if(e.key==='Enter') saveNewCard(); if(e.key==='Escape') setComposer(null);}} placeholder="Judul kartu" className="min-w-0 flex-1 rounded-sm px-2 py-2 text-xs" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}} />
-          <button type="button" onClick={saveNewCard} disabled={!composerForm.title.trim()} className="shrink-0 rounded-sm px-2.5 py-2 text-xs font-semibold disabled:opacity-40" style={{background:'var(--accent)',color:'var(--accent-text)'}}>＋ Simpan</button>
-          <button type="button" onClick={() => setComposer(null)} className="shrink-0 px-1.5 py-2 text-xs" style={{color:'var(--muted)'}} aria-label="Batal">×</button>
-        </div> : <div className="flex mt-2" id="sabarr">
+        {composer && composer.columnId === col.id && !composer.parentId ? <TrellaComposer form={composerForm} setForm={setComposerForm} onSave={saveNewCard} onCancel={() => setComposer(null)} /> : <div className="flex mt-2" id="sabarr">
           <button onClick={() => addCard(col.id)} className="w-full py-1.5 rounded-sm text-xs font-semibold flex items-center justify-start gap-2 px-3" style={{ background: 'var(--card)', color: 'var(--accent)' }}>
             <span className="text-lg font-bold leading-none">＋</span><span>Tambah kartu</span>
           </button>
@@ -3048,7 +3357,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
         </div>
         <div className="grid grid-cols-2 gap-2 mb-3">
           <div><label className="text-xs font-semibold">Prioritas</label><select value={selectedCard.priority || 'normal'} onChange={e => updateCard(selectedCard.id,{priority:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="low">Rendah</option><option value="normal">Normal</option><option value="high">Tinggi</option></select></div>
-          <div><label className="text-xs font-semibold">Tampil di Beranda</label><select value={selectedCard.showInHome === undefined || selectedCard.showInHome === null ? 'default' : selectedCard.showInHome ? 'yes' : 'no'} onChange={e => updateCard(selectedCard.id,{showInHome:e.target.value==='default'?undefined:e.target.value==='yes'})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="default">Ikuti pengaturan Trella</option><option value="yes">Ya, tampilkan</option><option value="no">Jangan tampilkan</option></select></div>
+          <div><label className="text-xs font-semibold">Tampil di Beranda</label><select value={selectedCard.showInHome === 'dateRange' ? 'dateRange' : selectedCard.showInHome === undefined || selectedCard.showInHome === null ? 'default' : selectedCard.showInHome ? 'yes' : 'no'} onChange={e => updateCard(selectedCard.id,{showInHome:e.target.value==='default'?undefined:e.target.value==='yes'?true:e.target.value==='dateRange'?'dateRange':false})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="default">Ikuti pengaturan Trella</option><option value="yes">Ya, tampilkan</option><option value="no">Jangan tampilkan</option><option value="dateRange">Tampilkan pada tanggal</option></select></div>
         </div>
         <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
           <div className="font-bold text-sm mb-2">Sifat tugas</div>
@@ -3064,22 +3373,34 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
         <label className="text-xs font-semibold">Label (pisahkan dengan koma)</label>
         <input value={(selectedCard.labels || []).join(', ')} onChange={e => updateCard(selectedCard.id,{labels:e.target.value.split(',').map(x=>x.trim()).filter(Boolean)})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
         <label className="text-xs font-semibold">Pengulangan tugas</label>
-        <select value={selectedCard.repeat || 'none'} onChange={e => updateCard(selectedCard.id,{repeat:e.target.value})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="none">Tidak berulang</option><option value="daily">Setiap hari</option><option value="weekly">Setiap minggu</option><option value="monthly">Setiap bulan</option><option value="yearly">Setiap tahun</option></select>
+        <select value={selectedCard.repeat || 'none'} onChange={e => {
+          const repeat = e.target.value;
+          const startDay = selectedCard.startAt ? Number(selectedCard.startAt.slice(8,10)) : selectedCard.dueDate ? Number(selectedCard.dueDate.slice(8,10)) : 1;
+          updateCard(selectedCard.id,{repeat, repeatDays: getTrellaRepeatDays(selectedCard), repeatExecutionDate: Number(selectedCard.repeatExecutionDate) || startDay});
+        }} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="none">Tidak berulang</option><option value="daily">Harian (pilih hari)</option><option value="weekly">Setiap minggu</option><option value="monthly">Bulanan (pilih tanggal)</option><option value="yearly">Setiap tahun</option></select>
+        {selectedCard.repeat === 'daily' && <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)'}}>
+          <label className="block text-xs font-semibold mb-2">Hari pengulangan</label>
+          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+            {NAMA_HARI.map((nm, i) => { const days = getTrellaRepeatDays(selectedCard); const active = days.includes(i); return <button key={i} type="button" onClick={() => { if (active && days.length === 1) return; updateCard(selectedCard.id,{repeatDays:active?days.filter(d=>d!==i):[...days,i].sort((a,b)=>a-b)}); }} className="py-2 rounded-lg text-[11px] font-semibold" style={{background:active?'var(--accent)':'var(--card)',color:active?'var(--accent-text)':'var(--text)',border:'1px solid var(--line)'}}>{active?'✓ ':'○ '}{nm}</button>; })}
+          </div>
+          <div className="text-[10px] mt-2" style={{color:'var(--muted)'}}>Kartu muncul di Beranda hanya pada hari yang dipilih. Minimal satu hari harus aktif.</div>
+        </div>}
+        {selectedCard.repeat === 'monthly' && <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)'}}>
+          <label className="block text-xs font-semibold mb-1.5">Tanggal eksekusi setiap bulan</label>
+          <input type="number" min="1" max="31" value={selectedCard.repeatExecutionDate || (selectedCard.startAt ? Number(selectedCard.startAt.slice(8,10)) : selectedCard.dueDate ? Number(selectedCard.dueDate.slice(8,10)) : 1)} onChange={e=>{const day=Math.min(31,Math.max(1,Number(e.target.value)||1)); const dueDay=selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):31; if(day>dueDay){alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.');return;} updateCard(selectedCard.id,{repeatExecutionDate:day});}} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}/>
+          <div className="text-[10px] mt-2" style={{color:'var(--muted)'}}>Kartu mulai muncul pada tanggal ini setiap bulan. Deadline tetap mengikuti tanggal deadline kartu, disesuaikan bila bulan lebih pendek.</div>
+        </div>}
         <div className="flex items-center justify-between mb-2"><div className="font-bold text-sm">Checklist</div><button onClick={() => updateCard(selectedCard.id,{checklist:[...(selectedCard.checklist||[]),{id:trellaId('check'),text:'Item baru',done:false}]})} className="text-xs font-semibold" style={{ color:'var(--accent)' }}>＋ Tambah</button></div>
         {(selectedCard.checklist || []).map(item => <div key={item.id} className="flex gap-2 items-center mb-2"><input type="checkbox" checked={!!item.done} onChange={e => updateCard(selectedCard.id,{checklist:selectedCard.checklist.map(x=>x.id===item.id?{...x,done:e.target.checked}:x)})} /><input value={item.text} onChange={e => updateCard(selectedCard.id,{checklist:selectedCard.checklist.map(x=>x.id===item.id?{...x,text:e.target.value}:x)})} className="flex-1 min-w-0 rounded-lg p-2 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /><button onClick={() => updateCard(selectedCard.id,{checklist:selectedCard.checklist.filter(x=>x.id!==item.id)})} style={{color:'var(--neg)'}}>×</button></div>)}
         <div className="flex items-center justify-between mt-4 mb-2"><div className="font-bold text-sm">Subkartu</div>{!(composer && composer.parentId === selectedCard.id) && <button onClick={() => addCard(selectedCard.columnId,selectedCard.id)} className="text-xs font-semibold" style={{color:'var(--accent)'}}>＋ Tambah subkartu</button>}</div>
         {board.cards.filter(c => c.parentId === selectedCard.id).map(c => <button key={c.id} onClick={() => setDetail(c.id)} className="w-full text-left p-2 rounded-lg mb-1 text-xs" style={{background:'var(--soft)'}}>↳ {c.title}</button>)}
-        {composer && composer.parentId === selectedCard.id && <div className="flex items-center gap-1.5 mt-2" id="sabarr">
-          <input autoFocus type="text" value={composerForm.title} onChange={e => setComposerForm(v => ({...v,title:e.target.value}))} onKeyDown={e => {if(e.key==='Enter') saveNewCard(); if(e.key==='Escape') setComposer(null);}} placeholder="Judul subkartu" className="min-w-0 flex-1 rounded-sm px-2 py-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} />
-          <button type="button" onClick={saveNewCard} disabled={!composerForm.title.trim()} className="shrink-0 rounded-sm px-2.5 py-2 text-xs font-semibold disabled:opacity-40" style={{background:'var(--accent)',color:'var(--accent-text)'}}>＋ Simpan</button>
-          <button type="button" onClick={() => setComposer(null)} className="shrink-0 px-1.5 py-2 text-xs" style={{color:'var(--muted)'}} aria-label="Batal">×</button>
-        </div>}
+        {composer && composer.parentId === selectedCard.id && <TrellaComposer form={composerForm} setForm={setComposerForm} onSave={saveNewCard} onCancel={() => setComposer(null)} />}
         {selectedCard.parentId && <button onClick={() => updateCard(selectedCard.id,{parentId:null})} className="text-xs mt-2" style={{color:'var(--muted)'}}>Lepaskan dari kartu induk</button>}
         <div className="flex flex-wrap gap-2 mt-5 pt-3" style={{borderTop:'1px solid var(--line)'}}>
           {selectedCard.columnId && <select value={selectedCard.columnId} onChange={e=>moveCard(selectedCard,e.target.value)} className="flex-1 min-w-[140px] rounded-xl p-2 text-xs" style={{background:'var(--soft)',color:'var(--text)',border:'1px solid var(--line)'}}>{board.columns.map(c=><option key={c.id} value={c.id}>Pindah: {c.title}</option>)}</select>}
           <button onClick={()=>archiveCard(selectedCard)} className="px-3 py-2 rounded-xl text-xs font-semibold" style={{background:'var(--soft)',color:'var(--accent)'}}>Arsipkan</button>
           <button onClick={()=>deleteCard(selectedCard)} className="px-3 py-2 rounded-xl text-xs" style={{color:'var(--neg)'}}>Hapus</button>
-          <button onClick={()=>{ saveLS(LS_TRELLA, data); setDetail(null); }} className="w-full sm:flex-1 py-3 rounded-xl text-sm font-bold active:scale-[.98]" style={{background:'var(--accent)',color:'var(--accent-text)'}}>✓ Simpan</button>
+          <button onClick={()=>{ const execDay=Number(selectedCard.repeatExecutionDate)||(selectedCard.startAt?Number(selectedCard.startAt.slice(8,10)):selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):1); const dueDay=selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):31; if(selectedCard.repeat==='monthly'&&execDay>dueDay){alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.');return;} saveLS(LS_TRELLA, data); setDetail(null); }} className="w-full sm:flex-1 py-3 rounded-xl text-sm font-bold active:scale-[.98]" style={{background:'var(--accent)',color:'var(--accent-text)'}}>✓ Simpan</button>
         </div>
       </div>
     </div>}
@@ -3250,12 +3571,36 @@ function App() {
     amal.filter(a => a.active !== false).forEach(a => {
       const pk = getCurrentPeriodKey(a, simDate);
       const v = verAt(a, pk);
+      // Harian mengikuti pilihan hari; mingguan aktif dari awal minggu sampai deadline;
+      // bulanan mengikuti tanggal eksekusi yang dipilih sampai deadline.
+      if (!isAmalVisibleOnDate(v, simDate)) return;
       const deadline = getDeadlineDate(v, pk);
       const record = records[a.id]?.[pk];
       items.push({
         amal: v,
         periodeKey: pk,
         deadline,
+        record,
+        checked: effChecked(v, record),
+        consistency: computeConsistency(a, records, simDate),
+        bestConsistency: computeBestStreak(a, records, simDate),
+      });
+    });
+    return items;
+  }, [amal, records, simDate]);
+
+  // Amal mingguan/bulanan/tahunan pada periode berjalan untuk accordion terpisah di Beranda.
+  // Tampil setiap hari: tidak dibatasi jendela tanggal eksekusi–deadline (jendela itu hanya untuk daftar amal utama).
+  const periodChecklist = useMemo(() => {
+    const items = [];
+    amal.filter(a => a.active !== false && (a.periode === 'mingguan' || a.periode === 'bulanan' || a.periode === 'tahunan')).forEach(a => {
+      const pk = getCurrentPeriodKey(a, simDate);
+      const v = verAt(a, pk);
+      const record = records[a.id]?.[pk];
+      items.push({
+        amal: v,
+        periodeKey: pk,
+        deadline: getDeadlineDate(v, pk),
         record,
         checked: effChecked(v, record),
         consistency: computeConsistency(a, records, simDate),
@@ -3272,9 +3617,19 @@ function App() {
     const completed = [];
     (trellaData.boards || []).forEach(board => (board.cards || []).forEach(card => {
       if (card.archived) return;
-      const include = card.showInHome === undefined || card.showInHome === null ? showByDefault : !!card.showInHome;
+      const dateRangeMode = card.showInHome === 'dateRange';
+      const include = dateRangeMode || (card.showInHome === undefined || card.showInHome === null ? showByDefault : !!card.showInHome);
       const startKey = card.startAt ? card.startAt.slice(0,10) : '';
+      const endKey = card.dueDate || startKey;
       if (!include || !startKey || startKey > todayKey) return;
+      if (dateRangeMode && (todayKey < startKey || todayKey > endKey)) return;
+      if (!card.completed && card.repeat === 'daily' && !getTrellaRepeatDays(card).includes(simDate.getDay())) return;
+      if (!card.completed && card.repeat === 'monthly') {
+        const last = new Date(simDate.getFullYear(), simDate.getMonth() + 1, 0).getDate();
+        const fallbackExecutionDay = startKey ? Number(startKey.slice(8,10)) : card.dueDate ? Number(card.dueDate.slice(8,10)) : 1;
+        const execDay = Math.min(Math.max(1, Number(card.repeatExecutionDate ?? fallbackExecutionDay)), last);
+        if (simDate.getDate() < execDay) return;
+      }
       const row = {board,card,column:board.columns.find(c=>c.id===card.columnId)};
       if (card.completed) completed.push(row);
       else pending.push(row);
@@ -3410,7 +3765,18 @@ function App() {
   };
 
   const handleToggleTrellaTask = (boardId, cardId, completed) => {
-    setTrellaData(prev => ({...prev,boards:prev.boards.map(b=>b.id!==boardId?b:{...b,cards:b.cards.map(c=>c.id!==cardId?c:{...c,completed,completedAt:completed?toKey(simDate):'',updatedAt:new Date().toISOString()})})}));
+    setTrellaData(prev => ({ ...prev, boards: prev.boards.map(board => {
+      if (board.id !== boardId) return board;
+      const current = board.cards.find(card => card.id === cardId);
+      if (!current) return board;
+      const nextCard = completed && !current.completed && !current.archived && !current.repeatNextCreated
+        ? createNextTrellaOccurrence(current, board.columns?.[0]?.id || current.columnId, simDate)
+        : null;
+      return { ...board, cards: [
+        ...board.cards.map(card => card.id !== cardId ? card : { ...card, completed, completedAt: completed ? toKey(simDate) : '', repeatNextCreated: nextCard ? true : card.repeatNextCreated, updatedAt: new Date().toISOString() }),
+        ...(nextCard ? [nextCard] : []),
+      ] };
+    }) }));
   };
   const handleOpenTrellaTask = (boardId, cardId) => { setTrellaOpenCard({boardId,cardId}); setTab('trella'); };
 
@@ -3549,6 +3915,7 @@ function App() {
         {tab === 'beranda' ? (
           <TabBeranda
             checklist={checklist}
+            periodChecklist={periodChecklist}
             amal={amal}
             records={records}
             simDate={simDate}
