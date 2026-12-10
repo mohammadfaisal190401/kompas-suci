@@ -71,6 +71,29 @@ const SIFAT_INFO = {
   mubah:  { label: 'Mubah',  color: '#64748b', icon: '⚪', desc: 'Dikerjakan 0 · Ditinggal 0' },
 };
 
+// Urutan sifat yang digunakan khusus untuk pengurutan item di Beranda.
+const SIFAT_ORDER = ['wajib', 'sunah', 'lazim', 'mubah', 'makruh', 'mahdzur', 'haram'];
+function sortUncheckedDefaultAmalSlots(items = []) {
+  const slots = [];
+  const sortable = [];
+  items.forEach((item, index) => {
+    // defaultChecked=true tidak ikut diurutkan dan tetap pada slot semula.
+    if (item?.amal?.defaultChecked !== true) {
+      slots.push(index);
+      const rank = SIFAT_ORDER.indexOf(item?.amal?.sifat);
+      sortable.push({ item, index, rank: rank < 0 ? SIFAT_ORDER.length : rank });
+    }
+  });
+  sortable.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  const result = items.slice();
+  slots.forEach((slot, index) => { result[slot] = sortable[index].item; });
+  return result;
+}
+function getSifatOrderRank(sifat) {
+  const rank = SIFAT_ORDER.indexOf(sifat || 'wajib');
+  return rank < 0 ? SIFAT_ORDER.length : rank;
+}
+
 // Mode Haqiqi hanya untuk wajib & haram. Amal lama (tanpa field haqiqi) = Haqiqi (nilai pahala = nilai dosa).
 const hasHaqiqi = a => a.sifat === 'wajib' || a.sifat === 'haram';
 const isHaqiqi = a => !hasHaqiqi(a) || a.haqiqi !== false;
@@ -2813,8 +2836,8 @@ function TabBeranda({
   }, [searchQuery, trellaCompletedTasks]);
   const searchResultCount = new Set([...visibleChecklist, ...visiblePeriodChecklist].map(i => i.amal.id)).size + visibleTrellaTasks.length + visibleTrellaCompletedTasks.length;
 
-  const nonDc = visibleChecklist.filter(i => !dcOf(i.amal));
-  const periodNonDc = visiblePeriodChecklist.filter(i => !dcOf(i.amal));
+  const nonDc = sortUncheckedDefaultAmalSlots(visibleChecklist.filter(i => !dcOf(i.amal)));
+  const periodNonDc = sortUncheckedDefaultAmalSlots(visiblePeriodChecklist.filter(i => !dcOf(i.amal)));
   // Daftar utama hanya berisi amal yang sedang berada dalam jendela tampilnya.
   // Amal mingguan, bulanan, dan tahunan juga tetap punya accordion periode masing-masing.
   const mainAmal = nonDc;
@@ -2923,7 +2946,7 @@ function TabBeranda({
                style={{ color: 'var(--muted)' }}>
             Sudah Dikerjakan
           </div>
-          <DoneAccordion title="Harian" items={doneHarian} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
+          <DoneAccordion title="Harian" items={doneHarian} defaultOpen={false} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
           <DoneAccordion title="Mingguan" items={doneMingguan} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
           <DoneAccordion title="Bulanan" items={doneBulanan} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
           <DoneAccordion title="Tahunan" items={doneTahunan} defaultOpen={false} forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} chartDataByAmal={chartDataByAmal} onEdit={onEditDone} onOpenFull={onOpenFull} />
@@ -3634,8 +3657,10 @@ function App() {
       if (card.completed) completed.push(row);
       else pending.push(row);
     }));
-    const sortByStart = (a,b) => (a.card.startAt || '').localeCompare(b.card.startAt || '');
-    return { pending: pending.sort(sortByStart), completed: completed.sort(sortByStart) };
+    const sortBySifatThenStart = (a,b) =>
+      getSifatOrderRank(a.card.sifat) - getSifatOrderRank(b.card.sifat) ||
+      (a.card.startAt || '').localeCompare(b.card.startAt || '');
+    return { pending: pending.sort(sortBySifatThenStart), completed: completed.sort(sortBySifatThenStart) };
   }, [trellaData, simDate]);
   const trellaTasks = trellaHomeLists.pending;
   const trellaCompletedTasks = trellaHomeLists.completed;
