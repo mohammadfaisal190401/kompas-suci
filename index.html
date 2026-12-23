@@ -60,6 +60,8 @@ const LS_CHECKS_OLD = 'kompas-checks-v1';
 const LS_THEME = 'kompas-theme-v1';
 const LS_TRELLA = 'kompas-trella-v1';
 const LS_DASHBOARD_OPEN = 'kompas-dashboard-open-v1';
+const LS_CALENDAR_VIEW = 'kompas-calendar-view-v1';
+const DEFAULT_CALENDAR_VIEW = { specialDays: true, nationalHolidays: true, trello: true, plans: true, amalNotes: true, specialListOpen: true };
 
 const SIFAT_INFO = {
   wajib:  { label: 'Wajib',  color: 'var(--wajib)',  icon: '✅', desc: 'Dikerjakan +N · Ditinggal −N' },
@@ -209,7 +211,8 @@ function createNextTrellaOccurrence(card, columnId, referenceDate) {
   const timeSource = startText && startText.includes('T') ? new Date(startText) : new Date(startDate);
   const ref = startOfDay(referenceDate || new Date());
   const anchor = ref > startDate ? ref : startDate;
-  const dueDate = card.dueDate ? fromKey(card.dueDate) : null;
+  // Pengulangan harian tidak memakai deadline; tanggal dan jam mulai tetap menjadi jangkar jadwal.
+  const dueDate = card.repeat === 'daily' ? null : (card.dueDate ? fromKey(card.dueDate) : null);
   const dueOffset = dueDate ? Math.max(0, Math.round((startOfDay(dueDate) - startOfDay(startDate)) / 86400000)) : 0;
   let nextStartDay;
   let nextDueDay = null;
@@ -242,6 +245,206 @@ function createNextTrellaOccurrence(card, columnId, referenceDate) {
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), parentId: card.parentId || null,
   };
 }
+function getTrellaDescendantIds(cards, rootId) {
+  const ids = [rootId];
+  const seen = new Set(ids);
+  const walk = parentId => {
+    (cards || []).filter(card => card.parentId === parentId).forEach(card => {
+      if (seen.has(card.id)) return;
+      seen.add(card.id);
+      ids.push(card.id);
+      walk(card.id);
+    });
+  };
+  walk(rootId);
+  return ids;
+}
+function getTrellaCompletionAction(board, card, settings = {}) {
+  if (!card || card.parentId) return { type: 'stay' };
+  const column = (board.columns || []).find(col => col.id === card.columnId);
+  let configured = card.completionBehavior;
+  if (!configured || configured === 'inherit') configured = column?.completionBehavior;
+  if (!configured || configured === 'inherit') configured = settings.completedBehavior || 'stay';
+  if (typeof configured === 'string' && configured.startsWith('move:')) {
+    const targetId = configured.slice(5);
+    return targetId && targetId !== card.columnId && (board.columns || []).some(col => col.id === targetId)
+      ? { type: 'move', targetId }
+      : { type: 'stay' };
+  }
+  if (configured === 'bottom' || configured === 'archive' || configured === 'stay') return { type: configured };
+  // Mode pindah global menggunakan tujuan yang ditetapkan pada pengaturan kolom.
+  if (configured === 'move') {
+    const targetId = column?.completedMoveToColumnId;
+    return targetId && targetId !== card.columnId && (board.columns || []).some(col => col.id === targetId)
+      ? { type: 'move', targetId }
+      : { type: 'stay' };
+  }
+  return { type: 'stay' };
+}
+function toggleTrellaCardInBoard(board, cardId, completed, settings = {}, referenceDate = new Date()) {
+  if (!board || !Array.isArray(board.cards)) return board;
+  const cards = board.cards.map(card => ({ ...card }));
+  const dateKey = toKey(referenceDate || new Date());
+  const timestamp = new Date().toISOString();
+  const findCard = id => cards.find(card => card.id === id);
+  const writeCard = (id, patch) => {
+    const index = cards.findIndex(card => card.id === id);
+    if (index >= 0) cards[index] = { ...cards[index], ...patch };
+  };
+  const applyOne = (id, value, byChildren = false) => {
+    const current = findCard(id);
+    if (!current) return;
+    const wasCompleted = !!current.completed;
+    if (wasCompleted === value && (!value || !!current.completedByChildren === !!byChildren)) return;
+    let patch = {
+      completed: value,
+      completedAt: value ? dateKey : '',
+      completedByChildren: value ? !!byChildren : false,
+      updatedAt: timestamp,
+    };
+    if (value && !wasCompleted) {
+      patch.completionPosition = null;
+      if (!current.parentId) {
+        const action = getTrellaCompletionAction(board, current, settings);
+        if (action.type === 'bottom') patch.completionPosition = 'bottom';
+        if (action.type === 'move') {
+          patch.completedFromColumnId = current.columnId;
+          getTrellaDescendantIds(cards, current.id).forEach(descendantId => {
+            writeCard(descendantId, { columnId: action.targetId, updatedAt: timestamp });
+          });
+        }
+        if (action.type === 'archive') {
+          patch.completedArchivedByBehavior = true;
+          getTrellaDescendantIds(cards, current.id).forEach(descendantId => {
+            writeCard(descendantId, { archived: true, archivedAt: dateKey, updatedAt: timestamp });
+          });
+        }
+      }
+    } else if (!value) {
+      patch.completionPosition = null;
+      if (current.completedFromColumnId && (board.columns || []).some(col => col.id === current.completedFromColumnId)) {
+        const originColumnId = current.completedFromColumnId;
+        getTrellaDescendantIds(cards, current.id).forEach(descendantId => {
+          writeCard(descendantId, { columnId: originColumnId, updatedAt: timestamp });
+        });
+        patch.columnId = originColumnId;
+        patch.completedFromColumnId = null;
+      }
+      if (current.completedArchivedByBehavior) {
+        getTrellaDescendantIds(cards, current.id).forEach(descendantId => {
+          writeCard(descendantId, { archived: false, archivedAt: '', updatedAt: timestamp });
+        });
+        patch.completedArchivedByBehavior = false;
+      }
+    }
+    if (value && !wasCompleted && !current.archived && !current.repeatNextCreated) {
+      const nextCard = createNextTrellaOccurrence(current, board.columns?.[0]?.id || current.columnId, referenceDate || new Date());
+      if (nextCard) {
+        patch.repeatNextCreated = true;
+        cards.push(nextCard);
+      }
+    }
+    writeCard(id, patch);
+  };
+
+  const original = findCard(cardId);
+  if (!original) return board;
+  applyOne(cardId, !!completed, false);
+
+  // Kartu induk otomatis mengikuti status anak-anaknya. Status induk yang dicentang
+  // manual tidak diubah saat anak dibatalkan; hanya status otomatis yang dibalik.
+  if (settings.autoCompleteParent !== false) {
+    let parentId = original.parentId;
+    const visited = new Set();
+    while (parentId && !visited.has(parentId)) {
+      visited.add(parentId);
+      const parent = findCard(parentId);
+      if (!parent) break;
+      const siblings = cards.filter(card => card.parentId === parentId && !card.archived);
+      const allDone = siblings.length > 0 && siblings.every(card => !!card.completed);
+      if (allDone && !parent.completed) applyOne(parentId, true, true);
+      else if (!allDone && parent.completed && parent.completedByChildren) applyOne(parentId, false, true);
+      parentId = parent.parentId;
+    }
+  }
+  return { ...board, cards };
+}
+
+function getTrellaOverdueRule(board, card, stage) {
+  const column = (board.columns || []).find(col => col.id === card.columnId);
+  const enabledField = stage === 'started' ? 'overdueStartedEnabled' : 'overdueNotStartedEnabled';
+  const actionField = stage === 'started' ? 'overdueStartedAction' : 'overdueNotStartedAction';
+  const enabled = typeof card[enabledField] === 'boolean'
+    ? card[enabledField]
+    : column?.[enabledField] === true;
+  let action = card[actionField];
+  if (!action || action === 'inherit') action = column?.[actionField] || 'archive';
+  if (action === 'archive') return { enabled, type: 'archive' };
+  if (typeof action === 'string' && action.startsWith('move:')) {
+    const targetId = action.slice(5);
+    const targetExists = (board.columns || []).some(col => col.id === targetId);
+    return targetExists && targetId !== card.columnId
+      ? { enabled, type: 'move', targetId }
+      : { enabled, type: 'invalid' };
+  }
+  return { enabled, type: 'archive' };
+}
+
+// Dipanggil berdasarkan tanggal lokal sebenarnya (bukan tanggal navigasi kalender).
+// Setiap tahap diproses sekali untuk setiap nilai deadline agar perpindahan tidak berulang.
+function processTrellaOverdueAutomations(data, now = new Date()) {
+  if (!data || !Array.isArray(data.boards)) return data;
+  const todayKey = toKey(now);
+  let anyBoardChanged = false;
+  const boards = data.boards.map(board => {
+    const sourceCards = Array.isArray(board.cards) ? board.cards : [];
+    let cards = sourceCards.map(card => ({ ...card }));
+    let boardChanged = false;
+    const roots = cards.filter(card => !card.parentId && !card.archived && !card.completed && card.dueDate && card.dueDate < todayKey);
+    roots.forEach(rootSnapshot => {
+      const currentRoot = cards.find(card => card.id === rootSnapshot.id);
+      if (!currentRoot || currentRoot.archived || currentRoot.completed || !currentRoot.dueDate || currentRoot.dueDate >= todayKey) return;
+      const allDescendantIds = getTrellaDescendantIds(cards, currentRoot.id);
+      const activeDescendants = allDescendantIds.slice(1).map(id => cards.find(card => card.id === id)).filter(card => card && !card.archived);
+      // Automasi tenggat hanya berlaku untuk kartu induk yang benar-benar memiliki subkartu aktif.
+      if (!activeDescendants.length) return;
+      const started = activeDescendants.some(card => !!card.completed);
+      const processedField = started ? 'overdueStartedProcessedFor' : 'overdueNotStartedProcessedFor';
+      // Dua kondisi ini adalah alternatif saat deadline terlewati: satu kartu hanya menerima satu tindakan per deadline.
+      if (currentRoot.overdueProcessedFor === currentRoot.dueDate || currentRoot[processedField] === currentRoot.dueDate) return;
+      const rule = getTrellaOverdueRule(board, currentRoot, started ? 'started' : 'notStarted');
+      if (!rule.enabled || rule.type === 'invalid') return;
+
+      const activeIds = new Set([currentRoot.id, ...activeDescendants.map(card => card.id)]);
+      const actionDate = todayKey;
+      cards = cards.map(card => {
+        if (!activeIds.has(card.id)) return card;
+        const patch = { updatedAt: now.toISOString() };
+        if (card.id === currentRoot.id) {
+          patch[processedField] = currentRoot.dueDate;
+          patch.overdueProcessedFor = currentRoot.dueDate;
+          patch.overdueLastAction = started ? 'started' : 'notStarted';
+          patch.overdueLastActionDate = actionDate;
+        }
+        if (rule.type === 'archive') {
+          patch.archived = true;
+          patch.archivedAt = actionDate;
+        } else if (rule.type === 'move') {
+          patch.columnId = rule.targetId;
+        }
+        return { ...card, ...patch };
+      });
+      boardChanged = true;
+    });
+    if (boardChanged) {
+      anyBoardChanged = true;
+      return { ...board, cards };
+    }
+    return board;
+  });
+  return anyBoardChanged ? { ...data, boards } : data;
+}
+
 function verAt(a, pk) {
   const vs = a.versi;
   if (!Array.isArray(vs) || vs.length === 0) return a;
@@ -907,7 +1110,7 @@ function NavBtn({ dir, onClick, label }) {
 }
 
 // cellInfo(d, inMonth) -> { color, dots: [{c, hollow}], fill }
-function CalendarGrid({ today, selected, onSelect, cellInfo, compact }) {
+function CalendarGrid({ today, selected, onSelect, cellInfo, compact, embedded = false }) {
   const [view, setView] = useState({ y: selected.getFullYear(), m: selected.getMonth() });
   const [picker, setPicker] = useState(null);
   const [yearBase, setYearBase] = useState(Math.floor(selected.getFullYear() / 12) * 12);
@@ -985,7 +1188,7 @@ function CalendarGrid({ today, selected, onSelect, cellInfo, compact }) {
   }
 
   return (
-    <div>
+    <div className={embedded ? 'px-4 pt-4' : ''}>
       <div className="flex items-center justify-between mb-3">
         <div className="min-w-0">
           <button onClick={() => setPicker(picker === 'month' ? null : 'month')}
@@ -1002,7 +1205,8 @@ function CalendarGrid({ today, selected, onSelect, cellInfo, compact }) {
           <NavBtn dir="r" label="Bulan berikutnya" onClick={() => { setPicker(null); goMonth(1); }} />
         </div>
       </div>
-      <div className="rounded-3xl overflow-hidden" style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>{body}</div>
+      <div className={embedded ? 'overflow-hidden' : 'rounded-3xl overflow-hidden'}
+           style={embedded ? undefined : { background: 'var(--card)', border: '1px solid var(--line)' }}>{body}</div>
     </div>
   );
 }
@@ -1174,7 +1378,7 @@ function CalendarSection({ mode, amalList, records, simDate, onManage }) {
 /* ============================================================
    TAB KALENDER (hari besar + rencana dari kalender + catatan progres amal)
    ============================================================ */
-function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
+function TabKalender({ amal, records, simDate, onManage, trellaBoards = [], calendarView, onCalendarViewChange }) {
   const today = startOfDay(simDate);
   const [selected, setSelected] = useState(today);
   const [rencana, setRencana] = useState([]);
@@ -1186,7 +1390,9 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
   const [fJudul, setFJudul] = useState('');
   const [fCatatan, setFCatatan] = useState('');
   const [fStatus, setFStatus] = useState('rencana');
-  const selectedKey = toKey(selected
+  const [specialListOpen, setSpecialListOpen] = useState(() => { try { return localStorage.getItem(LS_CALENDAR_VIEW + '-accordion') !== 'false'; } catch { return true; } });
+  useEffect(() => { try { localStorage.setItem(LS_CALENDAR_VIEW + '-accordion', String(specialListOpen)); } catch {} }, [specialListOpen]);
+  const selectedKey = toKey(selected);
   const loadRencana = () => {
     setLoading(true); setError(null);
     try { setRencana(bacaCatatanLokal()); }
@@ -1237,16 +1443,18 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
 
   const cellInfo = (d, inMonth) => {
     const hb = hariBesar(d);
-    const libur = hb.some(x => x.jenis === 'libur'), cuti = hb.some(x => x.jenis === 'cuti'), per = hb.some(x => x.jenis === 'peringatan');
+    const libur = calendarView.nationalHolidays && hb.some(x => x.jenis === 'libur');
+    const cuti = calendarView.nationalHolidays && hb.some(x => x.jenis === 'cuti');
+    const per = calendarView.specialDays && hb.some(x => x.jenis === 'peringatan');
     const k = toKey(d);
     let color = 'var(--text)';
-    if (libur || d.getDay() === 0) color = 'var(--weekend)'; else if (cuti) color = 'var(--cuti)';
+    if (d.getDay() === 0 || libur) color = 'var(--weekend)'; else if (cuti) color = 'var(--cuti)';
     const dots = [];
     if (libur) dots.push({ c: 'var(--weekend)' });
     if (cuti) dots.push({ c: 'var(--cuti)' });
-    if ((byDate[k] || []).length) dots.push({ c: 'var(--note)' });
-    if ((dayMap[k] || []).some(it => getNotes(it.record).length)) dots.push({ c: 'var(--amal)' });
-    if (trellaBoards.some(b => (b.cards || []).some(c => !c.archived && c.dueDate === k))) dots.push({ c: '#8b5cf6' });
+    if (calendarView.plans && (byDate[k] || []).length) dots.push({ c: 'var(--note)' });
+    if (calendarView.amalNotes && (dayMap[k] || []).some(it => getNotes(it.record).length)) dots.push({ c: 'var(--amal)' });
+    if (calendarView.trello && trellaBoards.some(b => (b.cards || []).some(c => !c.archived && c.dueDate === k))) dots.push({ c: '#8b5cf6' });
     if (per) dots.push({ c: 'var(--accent)' });
     return { color, dots };
   };
@@ -1255,23 +1463,71 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
   const daftarBulan = [];
   for (let t = 1; t <= new Date(monthY, monthM + 1, 0).getDate(); t++) {
     const d = new Date(monthY, monthM, t);
-    hariBesar(d).forEach(x => daftarBulan.push({ tanggal: d, nama: x.nama, jenis: x.jenis }));
+    hariBesar(d).forEach(x => {
+      if ((x.jenis === 'peringatan' && calendarView.specialDays) || (x.jenis !== 'peringatan' && calendarView.nationalHolidays))
+        daftarBulan.push({ tanggal: d, nama: x.nama, jenis: x.jenis });
+    });
   }
   daftarBulan.sort((a, b) => a.tanggal.getDate() - b.tanggal.getDate() || urutanJenis(a.jenis) - urutanJenis(b.jenis));
-  const jmlLibur = daftarBulan.filter(x => x.jenis !== 'peringatan').length;
-  const hbTerpilih = hariBesar(selected);
+  const daftarLibur = daftarBulan.filter(x => x.jenis !== 'peringatan').sort((a,b) => a.tanggal-a.tanggal || urutanJenis(a.jenis)-urutanJenis(b.jenis));
+  const daftarPeringatan = daftarBulan.filter(x => x.jenis === 'peringatan');
   const card = { background: 'var(--card)', border: '1px solid var(--line)' };
   const inputStyle = { background: 'var(--card)', color: 'var(--text)', border: '1px solid var(--line)' };
 
   return (
     <div>
-      <CalendarGrid today={today} selected={selected} onSelect={setSelected} cellInfo={cellInfo} />
-      <div className="flex items-center justify-center flex-wrap gap-x-4 gap-y-1 mt-3 text-[11px]" style={{ color: 'var(--muted)' }}>
-        <span className="flex items-center gap-1.5"><Dot color="var(--weekend)" />Libur</span>
-        <span className="flex items-center gap-1.5"><Dot color="var(--cuti)" />Cuti</span>
-        <span className="flex items-center gap-1.5"><Dot color="var(--note)" />Rencana</span>
-        <span className="flex items-center gap-1.5"><Dot color="var(--amal)" />Catatan Amal</span>
-        <span className="flex items-center gap-1.5"><Dot color="var(--accent)" />Hari Besar</span>
+      <div className="rounded-3xl overflow-hidden" style={card}>
+        <CalendarGrid today={today} selected={selected} onSelect={setSelected} cellInfo={cellInfo} embedded />
+        <div className="flex items-center justify-center flex-wrap gap-x-4 gap-y-1 px-3 pt-2 pb-2 text-[10px]" style={{ color: 'var(--muted)' }}>
+          {calendarView.nationalHolidays && <><span className="flex items-center gap-1.5"><Dot color="var(--weekend)" />Libur</span><span className="flex items-center gap-1.5"><Dot color="var(--cuti)" />Cuti</span></>}
+          {calendarView.plans && <span className="flex items-center gap-1.5"><Dot color="var(--note)" />Rencana</span>}
+          {calendarView.amalNotes && <span className="flex items-center gap-1.5"><Dot color="var(--amal)" />Catatan Amal</span>}
+          {calendarView.specialDays && <span className="flex items-center gap-1.5"><Dot color="var(--accent)" />Hari Besar</span>}
+        </div>
+
+        {(calendarView.specialDays || calendarView.nationalHolidays) && <>
+          {specialListOpen && <div id="calendar-special-list" className="px-3 pt-1 pb-2 text-[10px] leading-tight">
+            {daftarLibur.length > 0 && <div className="space-y-0.5">
+              {daftarLibur.map((x,i) => {
+                const label = (x.jenis === 'cuti' ? 'CUTI BERSAMA' : 'LIBUR NASIONAL') + ' · ' + x.nama;
+                return <button key={'l'+i} title={label} onClick={() => setSelected(startOfDay(x.tanggal))}
+                  className="w-full min-w-0 flex items-center gap-1.5 text-left py-[3px]"
+                  style={same(x.tanggal,selected)?{color:'var(--accent)',fontWeight:700}:null}>
+                  <span className="flex-none font-semibold" style={{color:'var(--weekend)'}}>{HARI_PENDEK[x.tanggal.getDay()]} {x.tanggal.getDate()}</span>
+                  <span className="min-w-0 flex-1 whitespace-nowrap overflow-hidden text-ellipsis">: {label}</span>
+                </button>;
+              })}
+            </div>}
+            {daftarLibur.length > 0 && daftarPeringatan.length > 0 && <div className="my-1" style={{borderTop:'1px solid var(--line)'}} />}
+            {daftarPeringatan.length > 0 && <div className="space-y-0.5">
+              {daftarPeringatan.map((x,i) => {
+                const nm = x.nama.toLowerCase();
+                const internasional = /internasional|sedunia|dunia/.test(nm);
+                const kategori = internasional ? 'BESAR DUNIA' : 'BESAR NASIONAL';
+                const label = kategori + ' · ' + x.nama;
+                return <button key={'p'+i} title={label} onClick={() => setSelected(startOfDay(x.tanggal))}
+                  className="w-full min-w-0 flex items-center gap-1.5 text-left py-[3px]"
+                  style={same(x.tanggal,selected)?{color:'var(--accent)',fontWeight:700}:null}>
+                  <span className="flex-none font-semibold" style={{color:'var(--accent)'}}>{HARI_PENDEK[x.tanggal.getDay()]} {x.tanggal.getDate()}</span>
+                  <span className="min-w-0 flex-1 whitespace-nowrap overflow-hidden text-ellipsis">: {label}</span>
+                </button>;
+              })}
+            </div>}
+            {daftarBulan.length === 0 && <div className="py-2" style={{color:'var(--muted)'}}>Tidak ada hari besar atau libur pada bulan ini.</div>}
+            {!HARI_LIBUR[monthY] && calendarView.nationalHolidays && <div className="pt-1 text-[10px]" style={{color:'var(--cuti)'}}>Data libur nasional tahun {monthY} belum tersedia.</div>}
+          </div>}
+          <div style={{borderTop:'1px solid var(--line)'}}>
+            <button type="button" aria-expanded={specialListOpen} aria-controls="calendar-special-list"
+              onClick={() => setSpecialListOpen(v => !v)}
+              className="w-full flex items-center justify-center gap-2 py-2 text-[10px] font-medium active:opacity-60"
+              style={{color:'var(--muted)'}}>
+              <span>Hari Besar & Libur · {BULAN[monthM]} {monthY} ({daftarBulan.length})</span>
+              <svg className={specialListOpen ? 'rotate-180' : ''} style={{transition:'transform .18s ease'}} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+          </div>
+        </>}
       </div>
 
       <div className="mt-4 rounded-3xl p-5" style={card}>
@@ -1287,23 +1543,10 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
           <span>{'Minggu ke-' + isoWeek(selected)}</span>
           <span>{BULAN_PENDEK[selected.getMonth()] + ' ' + selected.getFullYear()}</span>
         </div>
-        {hbTerpilih.length > 0 && (
-          <div className="mt-4 pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--line)' }}>
-            {hbTerpilih.map((x, i) => (
-              <div key={i} className="flex items-start gap-2.5">
-                <span className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0" style={{ background: warnaJenis(x.jenis) }} />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold leading-snug">{x.nama}</div>
-                  <div className="text-xs mt-0.5" style={{ color: warnaJenis(x.jenis) }}>{labelJenis(x.jenis)}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* TUGAS TRELLA — tampil dari data Trella, tidak menggandakan penyimpanan */}
-      <div className="mt-4 rounded-3xl p-4" style={card}>
+      {calendarView.trello && <div className="mt-4 rounded-3xl p-4" style={card}>
         <div className="flex items-center gap-2 mb-2">
           <span className="text-sm font-bold">🗂️ Tugas Trella</span>
           {trellaDue.length > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{background:'var(--soft)',color:'var(--accent)'}}>{trellaDue.length}</span>}
@@ -1314,10 +1557,10 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
             <div className="text-[11px] mt-0.5" style={{color:'var(--muted)'}}>{c.boardName} · Tenggat</div>
           </div>)}
         </div> : <div className="text-xs py-2" style={{color:'var(--muted)'}}>Tidak ada tenggat kartu Trella pada tanggal ini.</div>}
-      </div>
+      </div>}
 
       {/* RENCANA — dibuat dari kalender (disimpan terpisah) */}
-      <div className="mt-4 rounded-3xl p-4" style={card}>
+      {calendarView.plans && <div className="mt-4 rounded-3xl p-4" style={card}>
         <div className="flex items-center justify-between px-1 pb-2 gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-bold shrink-0">Rencana</span>
@@ -1370,40 +1613,18 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
                 </div>
               ))}
             </div>)}
-      </div>
+      </div>}
 
       {/* CATATAN PROGRES AMAL — dari sistem amal (data terpisah dari rencana) */}
-      <div className="mt-4 rounded-3xl p-4" style={card}>
+      {calendarView.amalNotes && <div className="mt-4 rounded-3xl p-4" style={card}>
         <div className="flex items-center gap-2 px-1 pb-2">
           <span className="text-sm font-bold">Catatan Progres Amal</span>
           {selAmal.length > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold" style={{ background: 'var(--soft)', color: 'var(--accent)' }}>{selAmal.length}</span>}
         </div>
         <AmalDayPanel key={selectedKey} items={selAmal} onManage={onManage} emptyText="Belum ada catatan progres amal pada tanggal ini." />
-      </div>
+      </div>}
 
-      <div className="mt-4 rounded-3xl p-4" style={card}>
-        <div className="flex items-baseline justify-between px-1 pb-2">
-          <div className="text-sm font-bold">{'Hari Besar ' + BULAN[monthM] + ' ' + monthY}</div>
-          <div className="text-[11px]" style={{ color: 'var(--muted)' }}>{jmlLibur > 0 ? jmlLibur + ' hari libur/cuti' : 'tidak ada libur'}</div>
-        </div>
-        {!HARI_LIBUR[monthY] && <div className="text-[11px] px-1 pb-2 leading-snug" style={{ color: 'var(--cuti)' }}>{'Data libur nasional tahun ' + monthY + ' belum tersedia.'}</div>}
-        {daftarBulan.length === 0
-          ? <div className="text-sm px-1 py-3" style={{ color: 'var(--muted)' }}>Tidak ada hari besar pada bulan ini.</div>
-          : daftarBulan.map((x, i) => (
-              <button key={i} onClick={() => setSelected(startOfDay(x.tanggal))}
-                      className="list-item w-full flex items-start gap-3 py-2 px-1 text-left transition"
-                      style={same(x.tanggal, selected) ? { background: 'var(--soft)', borderRadius: 14 } : null}>
-                <div className="w-10 shrink-0 text-center pt-0.5">
-                  <div className="text-base font-bold leading-none" style={{ color: warnaJenis(x.jenis) }}>{x.tanggal.getDate()}</div>
-                  <div className="text-[10px] uppercase mt-1" style={{ color: 'var(--muted)' }}>{HARI_PENDEK[x.tanggal.getDay()]}</div>
-                </div>
-                <div className="flex-1 min-w-0 pt-0.5">
-                  <div className="text-sm font-medium leading-snug">{x.nama}</div>
-                  <div className="text-[11px] mt-0.5" style={{ color: warnaJenis(x.jenis) }}>{labelJenis(x.jenis)}</div>
-                </div>
-              </button>
-            ))}
-      </div>
+
 
       <button onClick={() => setSelected(today)} className="mt-4 w-full py-3.5 rounded-2xl text-base font-semibold active:scale-[.98] transition" style={{ background: 'var(--accent)', color: 'var(--accent-text)' }}>Kembali ke hari ini</button>
       <p className="text-center text-xs mt-3 leading-relaxed" style={{ color: 'var(--muted)' }}>Geser kiri atau kanan untuk ganti bulan. Ketuk nama bulan atau tahun untuk memilih cepat.</p>
@@ -2478,6 +2699,23 @@ function KartuKumulatif({ summary, chartData, onOpenFull, amalList = [], chartDa
   );
 }
 
+function SettingsToggle({ label, description, checked, onChange }) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-xs font-semibold">{label}</div>
+        {description && <div className="text-[10px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>{description}</div>}
+      </div>
+      <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
+              className="relative w-11 h-6 rounded-full shrink-0 transition-colors"
+              style={{ background: checked ? 'var(--accent)' : 'var(--line)' }}>
+        <span className="absolute top-0.5 w-5 h-5 rounded-full transition-all"
+              style={{ left: checked ? '22px' : '2px', background: 'white', boxShadow: '0 1px 3px rgba(0,0,0,.25)' }} />
+      </button>
+    </div>
+  );
+}
+
 /* ============================================================
    KOMPONEN: SIDEBAR
    ============================================================ */
@@ -2485,6 +2723,7 @@ function Sidebar({
   open, onClose, onAddAmal, tab, setTab, theme, setTheme,
   onExport, onImportFile, onReset,
   advancedSettingsOpen, onOpenAdvancedSettings, onCloseAdvancedSettings,
+  calendarView, onCalendarViewChange, trellaSettings = {}, onTrellaSettingsChange,
 }) {
   const fileRef = useRef(null);
   return (
@@ -2584,6 +2823,37 @@ function Sidebar({
                           }}>{l}</button>
                 ))}
               </div>
+            </div>
+
+            <div className="rounded-3xl p-4 mb-4"
+                 style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+              <div className="text-sm font-bold mb-1">Tampilan Kalender</div>
+              <div className="text-[10px] mb-2" style={{ color: 'var(--muted)' }}>Atur penanda dan bagian informasi yang muncul di kalender.</div>
+              <SettingsToggle label="Hari besar nasional & internasional" description="Titik ungu dan daftar peringatan." checked={calendarView.specialDays} onChange={v => onCalendarViewChange('specialDays', v)} />
+              <div style={{ borderTop: '1px solid var(--line)' }} />
+              <SettingsToggle label="Hari libur nasional & cuti bersama" description="Titik libur dan warna merah tanggal (Ahad tetap merah)." checked={calendarView.nationalHolidays} onChange={v => onCalendarViewChange('nationalHolidays', v)} />
+              <div className="text-[10px] font-bold uppercase mt-3 mb-1" style={{ color: 'var(--muted)' }}>Penanda aktivitas</div>
+              <SettingsToggle label="Tugas Trella" checked={calendarView.trello} onChange={v => onCalendarViewChange('trello', v)} />
+              <div style={{ borderTop: '1px solid var(--line)' }} />
+              <SettingsToggle label="Rencana" checked={calendarView.plans} onChange={v => onCalendarViewChange('plans', v)} />
+              <div style={{ borderTop: '1px solid var(--line)' }} />
+              <SettingsToggle label="Catatan progres tugas amal" checked={calendarView.amalNotes} onChange={v => onCalendarViewChange('amalNotes', v)} />
+            </div>
+
+            <div className="rounded-3xl p-4 mb-4"
+                 style={{ background: 'var(--card)', border: '1px solid var(--line)' }}>
+              <div className="text-sm font-bold mb-1">Trella</div>
+              <div className="text-[10px] mb-2" style={{ color: 'var(--muted)' }}>Atur perilaku kartu utama ketika ditandai selesai.</div>
+              <SettingsToggle label="Centang kartu induk otomatis" description="Kartu induk otomatis selesai ketika seluruh subkartunya sudah dicentang." checked={trellaSettings.autoCompleteParent !== false} onChange={v => onTrellaSettingsChange && onTrellaSettingsChange({autoCompleteParent:v})} />
+              <div style={{ borderTop: '1px solid var(--line)' }} />
+              <label className="block text-xs font-semibold mt-3 mb-1">Perilaku kartu utama saat dicentang</label>
+              <select value={trellaSettings.completedBehavior || 'stay'} onChange={e => onTrellaSettingsChange && onTrellaSettingsChange({completedBehavior:e.target.value})} className="w-full rounded-xl p-2.5 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
+                <option value="stay">1. Tetap di posisi semula (teks dicoret)</option>
+                <option value="bottom">2. Pindah ke bagian bawah kolom (selesai)</option>
+                <option value="move">3. Pindahkan ke kolom sesuai pengaturan Kelola kolom</option>
+                <option value="archive">4. Langsung pindah ke arsip</option>
+              </select>
+              <div className="text-[10px] mt-1.5 leading-relaxed" style={{color:'var(--muted)'}}>Pengaturan kolom dan pengaturan khusus pada detail kartu dapat mengesampingkan pilihan umum ini. Tujuan perpindahan diatur pada menu Kelola kolom.</div>
             </div>
 
             <div className="rounded-3xl p-4"
@@ -2704,20 +2974,30 @@ function PeriodHomeAccordion({ title, items, expandedAmals, onToggleExpand, onCl
   </div>;
 }
 
-function TrellaHomeAccordion({ tasks, onToggleTask, onOpenTask, title = 'Tugas Trella Hari Ini', completedList = false }) {
+function TrellaHomeAccordion({ tasks, onToggleTask, onOpenTask, title = 'Tugas Trella Hari Ini', completedList = false, expandAll = false }) {
   const [expanded, setExpanded] = useState(true);
+  const [expandedCards, setExpandedCards] = useState({});
   if (!tasks || tasks.length === 0) return null;
+  const renderTask = (task, depth = 0) => {
+    const children = task.children || [];
+    const isExpanded = expandedCards[task.card.id] ?? expandAll;
+    return <div key={task.card.id} className={depth ? 'ml-3 pl-2 border-l space-y-1.5' : ''} style={depth ? {borderColor:'var(--line)'} : undefined}>
+      <div className="flex items-start gap-2 p-2.5 rounded-xl" style={{background:depth?'var(--card)':'var(--soft)',border:depth?'1px solid var(--line)':'none'}}>
+        <input type="checkbox" checked={!!task.card.completed} onChange={e => onToggleTask(task.board.id,task.card.id,e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0" style={{accentColor:'var(--accent)'}} aria-label="Tandai tugas selesai" />
+        {children.length > 0 && <button type="button" onClick={() => setExpandedCards(prev => ({...prev,[task.card.id]:!isExpanded}))} className="w-5 h-5 shrink-0 rounded flex items-center justify-center text-[11px] mt-0.5" style={{background:'var(--card)',color:'var(--muted)'}} aria-label={isExpanded?'Sembunyikan subkartu':'Tampilkan subkartu'} title={isExpanded?'Sembunyikan subkartu':'Tampilkan subkartu'}>{isExpanded?'▾':'▸'}</button>}
+        <button onClick={() => onOpenTask(task.board.id,task.card.id)} className="flex-1 min-w-0 text-left">
+          <span className="block text-sm font-semibold break-words" style={{textDecoration:task.card.completed?'line-through':'none',color:task.card.completed?'var(--muted)':'var(--text)'}}>{task.card.title}</span>
+          <span className="block text-[10px] mt-0.5" style={{color:'var(--muted)'}}>{task.board.name} · {task.column?.title || 'Tugas'}{task.card.startAt ? ' · Mulai '+new Date(task.card.startAt).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) : ''}{task.card.dueDate ? ' · Deadline '+task.card.dueDate : ''}{children.length ? ' · '+children.length+' subkartu' : ''}</span>
+        </button>
+      </div>
+      {children.length > 0 && isExpanded && <div className="space-y-1.5">{children.map(child => renderTask(child,depth+1))}</div>}
+    </div>;
+  };
   return <div className="mt-4 mb-4 rounded-2xl overflow-hidden" style={{background:'var(--card)',border:'1px solid var(--line)'}}>
     <button onClick={() => setExpanded(v => !v)} className="w-full flex items-center gap-2 p-3 text-left">
       <span className="text-base">{completedList ? '☑️' : '🗂️'}</span><span className="flex-1 text-sm font-bold">{title}</span><span className="text-xs rounded-full px-2 py-1" style={{background:'var(--soft)',color:'var(--muted)'}}>{tasks.length}</span><span className="text-xs" style={{color:'var(--muted)'}}>{expanded?'▾':'▸'}</span>
     </button>
-    {expanded && <div className="px-3 pb-3 space-y-1.5">{tasks.map(task => <div key={task.card.id} className="flex items-start gap-2 p-2.5 rounded-xl" style={{background:'var(--soft)'}}>
-      <input type="checkbox" checked={!!task.card.completed} onChange={e => onToggleTask(task.board.id,task.card.id,e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0" style={{accentColor:'var(--accent)'}} aria-label="Tandai tugas selesai" />
-      <button onClick={() => onOpenTask(task.board.id,task.card.id)} className="flex-1 min-w-0 text-left">
-        <span className="block text-sm font-semibold break-words">{task.card.title}</span>
-        <span className="block text-[10px] mt-0.5" style={{color:'var(--muted)'}}>{task.board.name} · {task.column?.title || 'Tugas'}{task.card.startAt ? ' · Mulai '+new Date(task.card.startAt).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) : ''}{task.card.dueDate ? ' · Deadline '+task.card.dueDate : ''}</span>
-      </button>
-    </div>)}</div>}
+    {expanded && <div className="px-3 pb-3 space-y-1.5">{tasks.map(task => renderTask(task))}</div>}
   </div>;
 }
 
@@ -2793,8 +3073,9 @@ function buildTrellaSearchText(task) {
   const statusTerms = card.completed
     ? 'sudah dikerjakan selesai completed done'
     : 'belum dikerjakan belum selesai pending todo';
+  const childSearchText = (task.children || []).map(child => buildTrellaSearchText(child)).join(' ');
   return [
-    flattenSearchFields(task), flattenSearchFields(card), SIFAT_INFO[sifat]?.label || '',
+    flattenSearchFields(task), flattenSearchFields(card), childSearchText, SIFAT_INFO[sifat]?.label || '',
     sifat, mode, repeatTerms, priorityTerms, statusTerms,
     card.repeat === 'daily' ? getTrellaRepeatDays(card).map(day => NAMA_HARI[day]).join(' ') : '',
     card.repeatExecutionDate ? 'tanggal eksekusi ' + card.repeatExecutionDate : '',
@@ -2921,8 +3202,8 @@ function TabBeranda({
       ) : null}
 
       {/* 3. TUGAS TRELLA YANG SUDAH MASUK WAKTU MULAI */}
-      <TrellaHomeAccordion tasks={visibleTrellaTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Hari Ini" />
-      <TrellaHomeAccordion tasks={visibleTrellaCompletedTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Sudah Dikerjakan" completedList />
+      <TrellaHomeAccordion tasks={visibleTrellaTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Hari Ini" expandAll={!!searchQuery} />
+      <TrellaHomeAccordion tasks={visibleTrellaCompletedTasks} onToggleTask={onToggleTrellaTask} onOpenTask={onOpenTrellaTask} title="Tugas Trella Sudah Dikerjakan" completedList expandAll={!!searchQuery} />
 
       {/* Amal Mingguan, Bulanan, dan Tahunan punya accordion sendiri (tampil setiap hari, default tertutup). */}
       <PeriodHomeAccordion title="Amal Mingguan" items={pendingMingguan} icon="📆" forceOpen={!!searchQuery} expandedAmals={expandedAmals} onToggleExpand={onToggleExpand} onClickAmal={onClickAmal} chartDataByAmal={chartDataByAmal} onOpenFull={onOpenFull} />
@@ -3079,14 +3360,27 @@ const makeTrellaBoard = name => ({
   cards: [],
 });
 function normalizeTrella(data) {
-  if (!data || !Array.isArray(data.boards) || data.boards.length === 0) return { boards: [makeTrellaBoard('Papan Saya')], settings: { showInHomeByDefault: true } };
+  if (!data || !Array.isArray(data.boards) || data.boards.length === 0) return { boards: [makeTrellaBoard('Papan Saya')], settings: { showInHomeByDefault: true, autoCompleteParent: true, completedBehavior: 'stay' } };
   return {
     ...data,
-    settings: { ...(data.settings || {}), showInHomeByDefault: data.settings?.showInHomeByDefault !== false },
+    settings: {
+      ...(data.settings || {}),
+      showInHomeByDefault: data.settings?.showInHomeByDefault !== false,
+      autoCompleteParent: data.settings?.autoCompleteParent !== false,
+      completedBehavior: ['stay','bottom','move','archive'].includes(data.settings?.completedBehavior) ? data.settings.completedBehavior : 'stay',
+    },
     boards: data.boards.map(b => ({
       ...b,
-      columns: Array.isArray(b.columns) && b.columns.length ? b.columns : TRELLA_DEFAULT_COLUMNS.map(c => ({ ...c, id: trellaId('col') })),
-      cards: Array.isArray(b.cards) ? b.cards : [],
+      columns: (Array.isArray(b.columns) && b.columns.length ? b.columns : TRELLA_DEFAULT_COLUMNS.map(c => ({ ...c, id: trellaId('col') }))).map(col => ({
+        ...col,
+        overdueNotStartedEnabled: col.overdueNotStartedEnabled === true,
+        overdueNotStartedAction: col.overdueNotStartedAction || 'archive',
+        overdueStartedEnabled: col.overdueStartedEnabled === true,
+        overdueStartedAction: col.overdueStartedAction || 'archive',
+      })),
+      cards: (Array.isArray(b.cards) ? b.cards : []).map(card => (
+        card.repeat === 'daily' && card.dueDate ? { ...card, dueDate: '' } : card
+      )),
     }))
   };
 }
@@ -3115,12 +3409,13 @@ function TrellaComposer({ form, setForm, onSave, onCancel }) {
   const days = getTrellaRepeatDays(form);
   return <div className="rounded-xl p-3 mt-2 space-y-2" style={{background:'var(--card)',border:'1px solid var(--line)'}} id="sabarr">
     <input autoFocus type="text" value={form.title} onChange={e=>patch({title:e.target.value})} placeholder="Judul kartu" className="w-full rounded-lg px-2.5 py-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} />
-    <div className="grid grid-cols-2 gap-2">
-      <label className="text-[10px] font-semibold">Mulai dikerjakan<input type="datetime-local" value={form.startAt} onChange={e=>patch({startAt:e.target.value})} className="w-full rounded-lg p-2 mt-1 text-[10px]" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>
-      <label className="text-[10px] font-semibold">Deadline<input type="date" value={form.dueDate} onChange={e=>patch({dueDate:e.target.value})} className="w-full rounded-lg p-2 mt-1 text-[10px]" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>
+    <div className={'grid gap-2 ' + (form.repeat === 'daily' ? 'grid-cols-1' : 'grid-cols-2')}>
+      <label className="text-[10px] font-semibold">Mulai dikerjakan (tanggal &amp; jam)<input type="datetime-local" value={form.startAt} onChange={e=>patch({startAt:e.target.value})} className="w-full rounded-lg p-2 mt-1 text-[10px]" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>
+      {form.repeat !== 'daily' && <label className="text-[10px] font-semibold">Deadline<input type="date" value={form.dueDate} onChange={e=>patch({dueDate:e.target.value})} className="w-full rounded-lg p-2 mt-1 text-[10px]" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}} /></label>}
     </div>
+    {form.repeat === 'daily' && <div className="text-[10px]" style={{color:'var(--muted)'}}>Pengulangan harian tidak menggunakan deadline. Jadwal mulai (tanggal dan jam) tetap dipakai.</div>}
     <label className="block text-[10px] font-semibold">Pengulangan tugas</label>
-    <select value={form.repeat} onChange={e=>{const repeat=e.target.value; const fallbackDay=form.startAt?Number(form.startAt.slice(8,10)):form.dueDate?Number(form.dueDate.slice(8,10)):1; patch({repeat,...(repeat==='monthly'&&!form.repeatExecutionDate?{repeatExecutionDate:fallbackDay}:{})});}} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
+    <select value={form.repeat} onChange={e=>{const repeat=e.target.value; const fallbackDay=form.startAt?Number(form.startAt.slice(8,10)):form.dueDate?Number(form.dueDate.slice(8,10)):1; patch({repeat,...(repeat==='daily'?{dueDate:''}:{}),...(repeat==='monthly'&&!form.repeatExecutionDate?{repeatExecutionDate:fallbackDay}:{})});}} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
       <option value="none">Tidak berulang</option><option value="daily">Harian (pilih hari)</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option><option value="yearly">Tahunan</option>
     </select>
     {form.repeat === 'daily' && <div className="rounded-lg p-2" style={{background:'var(--soft)'}}>
@@ -3144,6 +3439,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
   const [dialogValue, setDialogValue] = useState('');
   const [composer, setComposer] = useState(null);
   const [columnMenuId, setColumnMenuId] = useState(null);
+  const [expandedSubcards, setExpandedSubcards] = useState({});
   const [composerForm, setComposerForm] = useState({ title: '', description: '', startAt: '', dueDate: '', priority: 'normal', labels: '', repeat: 'none', repeatDays: [0,1,2,3,4,5,6], repeatExecutionDate: null });
   const board = data.boards.find(b => b.id === boardId) || data.boards[0];
   useEffect(() => { if (board && board.id !== boardId) setBoardId(board.id); }, [data.boards]);
@@ -3195,6 +3491,18 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
     [arr[i], arr[j]] = [arr[j], arr[i]];
     return { ...b, columns: arr };
   });
+  const updateColumnCompletionBehavior = (columnId, value) => updateBoard(b => ({
+    ...b,
+    columns: b.columns.map(col => col.id === columnId ? {
+      ...col,
+      completionBehavior: value.startsWith('move:') ? 'move' : value,
+      completedMoveToColumnId: value.startsWith('move:') ? value.slice(5) : null,
+    } : col),
+  }));
+  const updateColumnOverdueSettings = (columnId, patch) => updateBoard(b => ({
+    ...b,
+    columns: b.columns.map(col => col.id === columnId ? { ...col, ...patch } : col),
+  }));
   const deleteColumn = col => {
     if (board.columns.length <= 1) { alert('Sebuah papan harus memiliki minimal satu kolom.'); return; }
     const cards = board.cards.filter(c => !c.archived && c.columnId === col.id);
@@ -3216,9 +3524,9 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
     if (composerForm.repeat === 'daily' && getTrellaRepeatDays(composerForm).length === 0) { alert('Pilih minimal satu hari pengulangan.'); return; }
     const card = {
       id: trellaId('card'), title, description: composerForm.description.trim(),
-      columnId: composer.columnId, parentId: composer.parentId, startAt: composerForm.startAt, dueDate: composerForm.dueDate,
+      columnId: composer.columnId, parentId: composer.parentId, startAt: composerForm.startAt, dueDate: composerForm.repeat === 'daily' ? '' : composerForm.dueDate,
       priority: composerForm.priority, labels: composerForm.labels.split(',').map(x => x.trim()).filter(Boolean),
-      sifat: 'wajib', nilai: 1, haqiqi: false, nilaiDosa: 1, showInHome: undefined,
+      sifat: 'wajib', nilai: 1, haqiqi: false, nilaiDosa: 1, showInHome: 'dateRange',
       checklist: [], repeat: composerForm.repeat, repeatDays: getTrellaRepeatDays(composerForm), repeatExecutionDate: monthlyExecutionDay,
       completed: false, completedAt: '', archived: false, createdAt: new Date().toISOString()
     };
@@ -3227,15 +3535,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
   };
   const updateCard = (id, patch) => updateBoard(b => ({ ...b, cards: b.cards.map(c => c.id === id ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c) }));
   const setCardCompleted = (id, completed) => {
-    const current = board.cards.find(c => c.id === id);
-    if (!current) return;
-    const nextCard = completed && !current.completed && !current.archived && !current.repeatNextCreated
-      ? createNextTrellaOccurrence(current, board.columns[0]?.id || current.columnId, simDate || new Date())
-      : null;
-    updateBoard(b => ({ ...b, cards: [
-      ...b.cards.map(c => c.id === id ? { ...c, completed, completedAt: completed ? toKey(simDate || new Date()) : '', repeatNextCreated: nextCard ? true : c.repeatNextCreated, updatedAt: new Date().toISOString() } : c),
-      ...(nextCard ? [nextCard] : []),
-    ] }));
+    updateBoard(b => toggleTrellaCardInBoard(b, id, completed, data.settings || {}, simDate || new Date()));
   };
   const getTreeIds = id => {
     const found = [id];
@@ -3264,7 +3564,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
       ? createNextTrellaOccurrence(card, board.columns[0]?.id || card.columnId, simDate || new Date())
       : null;
     updateBoard(b => ({ ...b, cards: [
-      ...b.cards.map(c => c.id === card.id ? { ...c, columnId, completed: willDone, completedAt: willDone ? toKey(simDate || new Date()) : '', repeatNextCreated: nextCard ? true : c.repeatNextCreated, updatedAt: new Date().toISOString() } : c),
+      ...b.cards.map(c => c.id === card.id ? { ...c, columnId, completed: willDone, completedAt: willDone ? toKey(simDate || new Date()) : '', completedFromColumnId: null, completionPosition: null, completedByChildren: false, completedArchivedByBehavior: false, repeatNextCreated: nextCard ? true : c.repeatNextCreated, updatedAt: new Date().toISOString() } : c),
       ...(nextCard ? [nextCard] : []),
     ] }));
   };
@@ -3273,10 +3573,12 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
   const childrenOf = id => visibleCards.filter(c => c.parentId === id);
   const roots = visibleCards.filter(c => !c.parentId || !visibleCards.some(parent => parent.id === c.parentId));
   const selectedCard = board.cards.find(c => c.id === detail);
+  const selectedCardHasChildren = !!selectedCard && board.cards.some(c => c.parentId === selectedCard.id && !c.archived);
   const dueCount = activeCards.filter(c => c.dueDate).length;
 
   const cardNode = (card, depth = 0) => {
     const children = childrenOf(card.id);
+    const childrenExpanded = expandedSubcards[card.id] ?? !!filter;
     const done = card.checklist || [];
     const checked = done.filter(x => x.done).length;
     const subTree = board.cards.filter(c => c.parentId === card.id);
@@ -3298,6 +3600,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
             style={{ accentColor: 'var(--accent)' }}
           />
           <div className="flex-1 min-w-0 flex items-start gap-1.5">
+            {children.length > 0 && <button type="button" onClick={() => setExpandedSubcards(prev => ({...prev,[card.id]:!childrenExpanded}))} className="shrink-0 w-6 h-6 rounded-md flex items-center justify-center text-xs mt-0.5" style={{color:'var(--muted)',background:'var(--soft)'}} aria-label={childrenExpanded?'Sembunyikan subkartu':'Tampilkan subkartu'} title={childrenExpanded?'Sembunyikan subkartu':'Tampilkan subkartu'}>{childrenExpanded?'▾':'▸'}</button>}
             <button onClick={() => setDetail(card.id)} className="flex-1 min-w-0 text-left active:opacity-70">
               <div className="flex items-start gap-2">
                 <span className="text-sm flex-1 min-w-0 font-semibold break-words" style={{ textDecoration: card.completed ? 'line-through' : 'none', color: card.completed ? 'var(--muted)' : 'var(--text)' }}>{card.title}</span>
@@ -3315,7 +3618,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
           </div>
         </div>
       </div>
-      {children.length > 0 && <div className="ml-3 pl-2 space-y-1" style={{ borderLeft: '2px solid var(--line)' }}>{children.map(c => cardNode(c, depth + 1))}</div>}
+      {children.length > 0 && childrenExpanded && <div className="ml-3 pl-2 space-y-1" style={{ borderLeft: '2px solid var(--line)' }}>{children.map(c => cardNode(c, depth + 1))}</div>}
     </div>;
   };
 
@@ -3345,8 +3648,12 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
           </div>}
         </div>
         <div className="space-y-2">
-          {activeCards.filter(c => c.columnId === col.id && !c.parentId).map(c => cardNode(c))}
+          {activeCards.filter(c => c.columnId === col.id && !c.parentId && c.completionPosition !== 'bottom').map(c => cardNode(c))}
           {activeCards.filter(c => c.columnId === col.id && !c.parentId).length === 0 && <div className="text-xs py-4 text-center" style={{ color: 'var(--muted)' }}>Belum ada kartu</div>}
+          {activeCards.some(c => c.columnId === col.id && !c.parentId && c.completed && c.completionPosition === 'bottom') && <div className="mt-3 pt-2 space-y-2" style={{borderTop:'1px dashed var(--line)'}}>
+            <div className="px-1 text-[10px] font-bold uppercase tracking-wide" style={{color:'var(--muted)'}}>✓ Sudah dikerjakan</div>
+            {activeCards.filter(c => c.columnId === col.id && !c.parentId && c.completed && c.completionPosition === 'bottom').map(c => cardNode(c))}
+          </div>}
         </div>
         {composer && composer.columnId === col.id && !composer.parentId ? <TrellaComposer form={composerForm} setForm={setComposerForm} onSave={saveNewCard} onCancel={() => setComposer(null)} /> : <div className="flex mt-2" id="sabarr">
           <button onClick={() => addCard(col.id)} className="w-full py-1.5 rounded-sm text-xs font-semibold flex items-center justify-start gap-2 px-3" style={{ background: 'var(--card)', color: 'var(--accent)' }}>
@@ -3373,14 +3680,52 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
         <input value={selectedCard.title} onChange={e => updateCard(selectedCard.id,{title:e.target.value})} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
         <label className="text-xs font-semibold">Deskripsi</label>
         <textarea value={selectedCard.description || ''} onChange={e => updateCard(selectedCard.id,{description:e.target.value})} rows="3" className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} />
-        <div className="grid grid-cols-2 gap-2 mb-3">
+        <div className={'grid gap-2 mb-3 ' + (selectedCard.repeat === 'daily' ? 'grid-cols-1' : 'grid-cols-2')}>
           <div><label className="text-xs font-semibold">Mulai dikerjakan (tanggal &amp; jam)</label><input type="datetime-local" value={selectedCard.startAt || ''} onChange={e => updateCard(selectedCard.id,{startAt:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>
-          <div><label className="text-xs font-semibold">Deadline</label><input type="date" value={selectedCard.dueDate || ''} onChange={e => updateCard(selectedCard.id,{dueDate:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>
+          {selectedCard.repeat !== 'daily' && <div><label className="text-xs font-semibold">Deadline</label><input type="date" value={selectedCard.dueDate || ''} onChange={e => updateCard(selectedCard.id,{dueDate:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }} /></div>}
         </div>
+        {selectedCard.repeat === 'daily' && <div className="text-[10px] mb-3" style={{color:'var(--muted)'}}>Pengulangan harian tidak memiliki deadline. Tanggal dan jam mulai tetap dipertahankan.</div>}
         <div className="grid grid-cols-2 gap-2 mb-3">
           <div><label className="text-xs font-semibold">Prioritas</label><select value={selectedCard.priority || 'normal'} onChange={e => updateCard(selectedCard.id,{priority:e.target.value})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="low">Rendah</option><option value="normal">Normal</option><option value="high">Tinggi</option></select></div>
-          <div><label className="text-xs font-semibold">Tampil di Beranda</label><select value={selectedCard.showInHome === 'dateRange' ? 'dateRange' : selectedCard.showInHome === undefined || selectedCard.showInHome === null ? 'default' : selectedCard.showInHome ? 'yes' : 'no'} onChange={e => updateCard(selectedCard.id,{showInHome:e.target.value==='default'?undefined:e.target.value==='yes'?true:e.target.value==='dateRange'?'dateRange':false})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="default">Ikuti pengaturan Trella</option><option value="yes">Ya, tampilkan</option><option value="no">Jangan tampilkan</option><option value="dateRange">Tampilkan pada tanggal</option></select></div>
+          <div><label className="text-xs font-semibold">Tampil di Beranda</label><select value={selectedCard.showInHome === undefined || selectedCard.showInHome === null ? 'dateRange' : selectedCard.showInHome === 'inherit' ? 'default' : selectedCard.showInHome === true ? 'yes' : selectedCard.showInHome === false ? 'no' : 'dateRange'} onChange={e => updateCard(selectedCard.id,{showInHome:e.target.value==='default'?'inherit':e.target.value==='yes'?true:e.target.value==='dateRange'?'dateRange':false})} className="w-full rounded-xl p-2 mt-1 text-xs" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="dateRange">Tampilkan pada tanggal</option><option value="default">Ikuti pengaturan Trella</option><option value="yes">Ya, tampilkan</option><option value="no">Jangan tampilkan</option></select></div>
         </div>
+        {!selectedCard.parentId && selectedCardHasChildren && <div className="rounded-xl p-3 mb-3 space-y-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+          <div>
+            <div className="font-bold text-sm">Automasi ketika deadline terlewati</div>
+            <div className="text-[10px] mt-1" style={{color:'var(--muted)'}}>Khusus kartu induk yang memiliki subkartu. Tugas dianggap mulai ketika minimal satu subkartu dicentang. Setiap pilihan dapat mengikuti pengaturan kolom atau dibuat khusus untuk kartu ini.</div>
+          </div>
+          {[
+            { key: 'NotStarted', title: 'Deadline lewat, belum mulai', hint: 'Semua subkartu masih belum dicentang.' },
+            { key: 'Started', title: 'Deadline lewat, sudah mulai tetapi belum selesai', hint: 'Minimal satu subkartu sudah dicentang, tetapi kartu induk belum selesai.' },
+          ].map(rule => {
+            const enabledField = 'overdue' + rule.key + 'Enabled';
+            const actionField = 'overdue' + rule.key + 'Action';
+            return <div key={rule.key} className="rounded-lg p-2.5 space-y-2" style={{background:'var(--card)',border:'1px solid var(--line)'}}>
+              <div className="text-xs font-semibold">{rule.title}</div>
+              <div className="text-[10px]" style={{color:'var(--muted)'}}>{rule.hint}</div>
+              <label className="block text-[10px] font-semibold">Aktifkan automasi ini</label>
+              <select value={typeof selectedCard[enabledField] === 'boolean' ? (selectedCard[enabledField] ? 'on' : 'off') : 'inherit'} onChange={e => updateCard(selectedCard.id,{[enabledField]:e.target.value === 'inherit' ? undefined : e.target.value === 'on'})} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
+                <option value="inherit">Ikuti pengaturan kolom</option><option value="on">ON — aktifkan</option><option value="off">OFF — matikan</option>
+              </select>
+              <label className="block text-[10px] font-semibold">Jika aktif, pindahkan ke</label>
+              <select value={selectedCard[actionField] || 'inherit'} onChange={e => updateCard(selectedCard.id,{[actionField]:e.target.value})} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
+                <option value="inherit">Ikuti tujuan pada pengaturan kolom</option><option value="archive">Arsipkan kartu dan subkartunya</option>
+                {board.columns.filter(col => col.id !== selectedCard.columnId).map(col => <option key={col.id} value={'move:'+col.id}>Pindahkan ke kolom: {col.title}</option>)}
+              </select>
+            </div>;
+          })}
+        </div>}
+        {!selectedCard.parentId && <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+          <div className="font-bold text-sm mb-1">Perilaku khusus saat dicentang</div>
+          <div className="text-[10px] mb-2" style={{color:'var(--muted)'}}>Pengaturan ini hanya berlaku untuk kartu utama ini dan mengesampingkan pengaturan kolom maupun pengaturan umum.</div>
+          <select value={selectedCard.completionBehavior || 'inherit'} onChange={e => updateCard(selectedCard.id,{completionBehavior:e.target.value})} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}>
+            <option value="inherit">Ikuti pengaturan kolom / umum</option>
+            <option value="stay">Tetap di posisi semula (teks dicoret)</option>
+            <option value="bottom">Pindah ke bagian bawah kolom (selesai)</option>
+            {board.columns.filter(col => col.id !== selectedCard.columnId).map(col => <option key={col.id} value={'move:'+col.id}>Pindahkan ke kolom: {col.title}</option>)}
+            <option value="archive">Langsung pindah ke arsip</option>
+          </select>
+        </div>}
         <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
           <div className="font-bold text-sm mb-2">Sifat tugas</div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
@@ -3398,7 +3743,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
         <select value={selectedCard.repeat || 'none'} onChange={e => {
           const repeat = e.target.value;
           const startDay = selectedCard.startAt ? Number(selectedCard.startAt.slice(8,10)) : selectedCard.dueDate ? Number(selectedCard.dueDate.slice(8,10)) : 1;
-          updateCard(selectedCard.id,{repeat, repeatDays: getTrellaRepeatDays(selectedCard), repeatExecutionDate: Number(selectedCard.repeatExecutionDate) || startDay});
+          updateCard(selectedCard.id,{repeat, ...(repeat === 'daily' ? { dueDate: '' } : {}), repeatDays: getTrellaRepeatDays(selectedCard), repeatExecutionDate: Number(selectedCard.repeatExecutionDate) || startDay});
         }} className="w-full rounded-xl p-3 mt-1 mb-3 text-sm" style={{ background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)' }}><option value="none">Tidak berulang</option><option value="daily">Harian (pilih hari)</option><option value="weekly">Setiap minggu</option><option value="monthly">Bulanan (pilih tanggal)</option><option value="yearly">Setiap tahun</option></select>
         {selectedCard.repeat === 'daily' && <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)'}}>
           <label className="block text-xs font-semibold mb-2">Hari pengulangan</label>
@@ -3409,7 +3754,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
         </div>}
         {selectedCard.repeat === 'monthly' && <div className="rounded-xl p-3 mb-3" style={{background:'var(--soft)'}}>
           <label className="block text-xs font-semibold mb-1.5">Tanggal eksekusi setiap bulan</label>
-          <input type="number" min="1" max="31" value={selectedCard.repeatExecutionDate || (selectedCard.startAt ? Number(selectedCard.startAt.slice(8,10)) : selectedCard.dueDate ? Number(selectedCard.dueDate.slice(8,10)) : 1)} onChange={e=>{const day=Math.min(31,Math.max(1,Number(e.target.value)||1)); const dueDay=selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):31; if(day>dueDay){alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.');return;} updateCard(selectedCard.id,{repeatExecutionDate:day});}} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}/>
+          <input type="number" min="1" max="31" value={selectedCard.repeatExecutionDate || (selectedCard.startAt ? Number(selectedCard.startAt.slice(8,10)) : selectedCard.dueDate ? Number(selectedCard.dueDate.slice(8,10)) : 1)} onChange={e=>{const day=Math.min(31,Math.max(1,Number(e.target.value)||1)); const dueDay=selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):31; if(selectedCard.dueDate && day>dueDay){alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.');return;} updateCard(selectedCard.id,{repeatExecutionDate:day});}} className="w-full rounded-lg p-2 text-xs" style={{background:'var(--bg)',color:'var(--text)',border:'1px solid var(--line)'}}/>
           <div className="text-[10px] mt-2" style={{color:'var(--muted)'}}>Kartu mulai muncul pada tanggal ini setiap bulan. Deadline tetap mengikuti tanggal deadline kartu, disesuaikan bila bulan lebih pendek.</div>
         </div>}
         <div className="flex items-center justify-between mb-2"><div className="font-bold text-sm">Checklist</div><button onClick={() => updateCard(selectedCard.id,{checklist:[...(selectedCard.checklist||[]),{id:trellaId('check'),text:'Item baru',done:false}]})} className="text-xs font-semibold" style={{ color:'var(--accent)' }}>＋ Tambah</button></div>
@@ -3422,7 +3767,7 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
           {selectedCard.columnId && <select value={selectedCard.columnId} onChange={e=>moveCard(selectedCard,e.target.value)} className="flex-1 min-w-[140px] rounded-xl p-2 text-xs" style={{background:'var(--soft)',color:'var(--text)',border:'1px solid var(--line)'}}>{board.columns.map(c=><option key={c.id} value={c.id}>Pindah: {c.title}</option>)}</select>}
           <button onClick={()=>archiveCard(selectedCard)} className="px-3 py-2 rounded-xl text-xs font-semibold" style={{background:'var(--soft)',color:'var(--accent)'}}>Arsipkan</button>
           <button onClick={()=>deleteCard(selectedCard)} className="px-3 py-2 rounded-xl text-xs" style={{color:'var(--neg)'}}>Hapus</button>
-          <button onClick={()=>{ const execDay=Number(selectedCard.repeatExecutionDate)||(selectedCard.startAt?Number(selectedCard.startAt.slice(8,10)):selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):1); const dueDay=selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):31; if(selectedCard.repeat==='monthly'&&execDay>dueDay){alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.');return;} saveLS(LS_TRELLA, data); setDetail(null); }} className="w-full sm:flex-1 py-3 rounded-xl text-sm font-bold active:scale-[.98]" style={{background:'var(--accent)',color:'var(--accent-text)'}}>✓ Simpan</button>
+          <button onClick={()=>{ const execDay=Number(selectedCard.repeatExecutionDate)||(selectedCard.startAt?Number(selectedCard.startAt.slice(8,10)):selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):1); const dueDay=selectedCard.dueDate?Number(selectedCard.dueDate.slice(8,10)):31; if(selectedCard.repeat==='daily' && selectedCard.dueDate){updateCard(selectedCard.id,{dueDate:''});} if(selectedCard.repeat==='monthly'&&selectedCard.dueDate&&execDay>dueDay){alert('Tanggal deadline tidak boleh lebih awal daripada tanggal eksekusi.');return;} saveLS(LS_TRELLA, data); setDetail(null); }} className="w-full sm:flex-1 py-3 rounded-xl text-sm font-bold active:scale-[.98]" style={{background:'var(--accent)',color:'var(--accent-text)'}}>✓ Simpan</button>
         </div>
       </div>
     </div>}
@@ -3433,8 +3778,8 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
         <div className="flex items-center gap-3 mb-5">
           {settingsSection !== 'menu' && <button onClick={() => setSettingsSection('menu')} className="w-9 h-9 rounded-xl shrink-0" style={{background:'var(--soft)',color:'var(--text)'}} title="Kembali ke daftar pengaturan">‹</button>}
           <div className="flex-1 min-w-0">
-            <div className="font-bold text-base">{settingsSection === 'boards' ? 'Kelola papan' : settingsSection === 'home' ? 'Tugas di Beranda' : 'Menu Trella'}</div>
-            <div className="text-xs mt-0.5" style={{color:'var(--muted)'}}>{settingsSection === 'boards' ? 'Atur papan dan arsip kartu' : settingsSection === 'home' ? 'Atur kemunculan tugas Trella di Beranda' : 'Pengaturan ruang kerja Trella'}</div>
+            <div className="font-bold text-base">{settingsSection === 'boards' ? 'Kelola papan' : settingsSection === 'columns' ? 'Kelola kolom' : settingsSection === 'home' ? 'Tugas di Beranda' : 'Menu Trella'}</div>
+            <div className="text-xs mt-0.5" style={{color:'var(--muted)'}}>{settingsSection === 'boards' ? 'Atur papan dan arsip kartu' : settingsSection === 'columns' ? 'Tentukan tujuan kartu saat dicentang' : settingsSection === 'home' ? 'Atur kemunculan tugas Trella di Beranda' : 'Pengaturan ruang kerja Trella'}</div>
           </div>
           <button onClick={onCloseSettings} className="w-9 h-9 rounded-full shrink-0" style={{background:'var(--soft)'}} aria-label="Tutup menu">✕</button>
         </div>
@@ -3446,25 +3791,17 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
             <span style={{color:'var(--muted)'}}>›</span>
           </button>
 
-          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
-            <div className="flex items-center gap-3">
-              <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>⚡</span>
-              <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Automasi</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Pengaturan otomatis untuk tugas</span></span>
-              <span className="text-[10px] rounded-full px-2 py-1" style={{background:'var(--card)',color:'var(--muted)'}}>Segera</span>
-            </div>
-            <div className="mt-3 pt-3 space-y-2" style={{borderTop:'1px solid var(--line)'}}>
-              <div className="text-xs font-semibold">Saat tugas dicentang</div>
-              <div className="flex items-start gap-2 rounded-xl p-2.5" style={{background:'var(--card)',border:'1px solid var(--line)',opacity:.72}}>
-                <span className="w-4 h-4 rounded-full border mt-0.5 shrink-0" style={{borderColor:'var(--muted)'}}></span>
-                <span className="text-xs">Otomatis pindahkan kartu ke kolom Selesai</span>
-              </div>
-              <div className="flex items-start gap-2 rounded-xl p-2.5" style={{background:'var(--card)',border:'1px solid var(--line)',opacity:.72}}>
-                <span className="w-4 h-4 rounded-full border mt-0.5 shrink-0" style={{borderColor:'var(--muted)'}}></span>
-                <span className="text-xs">Biarkan kartu tetap di kolom saat ini</span>
-              </div>
-              <div className="text-[10px]" style={{color:'var(--muted)'}}>Pilihan automasi ini masih berupa tampilan dan belum dapat diaktifkan.</div>
-            </div>
-          </div>
+          <button onClick={() => setSettingsSection('columns')} className="w-full flex items-center gap-3 rounded-2xl p-3 text-left active:scale-[.99]" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>▥</span>
+            <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Kelola kolom</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Atur tujuan kartu ketika dicentang per kolom</span></span>
+            <span style={{color:'var(--muted)'}}>›</span>
+          </button>
+
+          <button onClick={() => setSettingsSection('columns')} className="w-full rounded-2xl p-3 flex items-center gap-3 text-left" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>⚡</span>
+            <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Automasi deadline</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Atur tindakan otomatis ketika deadline terlewati melalui Kelola Kolom</span></span>
+            <span style={{color:'var(--muted)'}}>›</span>
+          </button>
 
           <button onClick={() => setSettingsSection('home')} className="w-full rounded-2xl p-3 flex items-center gap-3 text-left" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
             <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>⌂</span>
@@ -3474,6 +3811,41 @@ function Trella({ data, onChange, settingsOpen, onCloseSettings, filter, simDate
             <span className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:'var(--card)',color:'var(--accent)'}}>☑</span>
             <span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Checklist kartu</span><span className="block text-xs mt-0.5" style={{color:'var(--muted)'}}>Tandai tugas selesai langsung dari kartu</span></span>
           </div>
+        </div> : settingsSection === 'columns' ? <div className="space-y-3">
+          <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <div className="text-xs leading-relaxed" style={{color:'var(--muted)'}}>Atur perilaku bawaan untuk semua kartu utama dalam setiap kolom. Pengaturan khusus pada detail kartu akan menjadi prioritas tertinggi.</div>
+          </div>
+          {board.columns.map(col => <div key={col.id} className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
+            <div className="font-semibold text-sm mb-2">{col.title}</div>
+            <label className="block text-[10px] font-semibold mb-1">Saat kartu di kolom ini dicentang</label>
+            <select value={col.completionBehavior === 'move' && col.completedMoveToColumnId ? 'move:'+col.completedMoveToColumnId : col.completionBehavior || 'inherit'} onChange={e => updateColumnCompletionBehavior(col.id,e.target.value)} className="w-full rounded-xl p-2.5 text-xs" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>
+              <option value="inherit">Ikuti pengaturan umum</option>
+              <option value="stay">Tetap di kolom ini (teks dicoret)</option>
+              <option value="bottom">Pindah ke bagian bawah kolom (selesai)</option>
+              {board.columns.filter(target => target.id !== col.id).map(target => <option key={target.id} value={'move:'+target.id}>Pindahkan ke kolom: {target.title}</option>)}
+              <option value="archive">Langsung pindah ke arsip</option>
+            </select>
+            {[
+              { key: 'NotStarted', title: 'Jika deadline lewat dan tugas belum dimulai', help: 'Semua subkartu belum dicentang.' },
+              { key: 'Started', title: 'Jika deadline lewat dan tugas sudah dimulai tetapi belum selesai', help: 'Minimal satu subkartu dicentang, tetapi kartu induk belum selesai.' },
+            ].map(rule => {
+              const enabledField = 'overdue' + rule.key + 'Enabled';
+              const actionField = 'overdue' + rule.key + 'Action';
+              return <div key={rule.key} className="mt-3 pt-3 space-y-2" style={{borderTop:'1px solid var(--line)'}}>
+                <div className="text-xs font-semibold">{rule.title}</div>
+                <div className="text-[10px]" style={{color:'var(--muted)'}}>{rule.help} Hanya berlaku untuk kartu induk yang memiliki subkartu.</div>
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  <input type="checkbox" checked={col[enabledField] === true} onChange={e => updateColumnOverdueSettings(col.id,{[enabledField]:e.target.checked})} className="h-4 w-4" style={{accentColor:'var(--accent)'}} />
+                  Aktifkan automasi (ON/OFF)
+                </label>
+                <label className="block text-[10px] font-semibold">Jika aktif, pindahkan ke</label>
+                <select value={col[actionField] || 'archive'} onChange={e => updateColumnOverdueSettings(col.id,{[actionField]:e.target.value})} disabled={col[enabledField] !== true} className="w-full rounded-xl p-2.5 text-xs disabled:opacity-50" style={{background:'var(--card)',color:'var(--text)',border:'1px solid var(--line)'}}>
+                  <option value="archive">Arsipkan kartu dan seluruh subkartunya</option>
+                  {board.columns.filter(target => target.id !== col.id).map(target => <option key={target.id} value={'move:'+target.id}>Pindahkan ke kolom: {target.title}</option>)}
+                </select>
+              </div>;
+            })}
+          </div>)}
         </div> : settingsSection === 'boards' ? <div className="space-y-4">
           <div className="rounded-2xl p-3" style={{background:'var(--soft)',border:'1px solid var(--line)'}}>
             <label className="block text-xs font-semibold mb-2">Papan aktif</label>
@@ -3553,6 +3925,8 @@ function App() {
   const [showForm, setShowForm] = useState(false);
   const [editingAmal, setEditingAmal] = useState(null);
   const [theme, setTheme] = useState(() => loadLS(LS_THEME, 'auto'));
+  const [calendarView, setCalendarView] = useState(() => ({ ...DEFAULT_CALENDAR_VIEW, ...loadLS(LS_CALENDAR_VIEW, {}) }));
+  const updateCalendarView = (key, value) => setCalendarView(prev => ({ ...prev, [key]: value }));
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
   const [dayOffset, setDayOffset] = useState(0);
@@ -3576,6 +3950,11 @@ function App() {
   useEffect(() => { saveLS(LS_AMAL, amal); }, [amal]);
   useEffect(() => { saveLS(LS_RECORDS, records); }, [records]);
   useEffect(() => { saveLS(LS_TRELLA, trellaData); }, [trellaData]);
+  useEffect(() => {
+    const updated = processTrellaOverdueAutomations(trellaData, realNow);
+    if (updated !== trellaData) setTrellaData(updated);
+  }, [trellaData, realNow]);
+  useEffect(() => { saveLS(LS_CALENDAR_VIEW, calendarView); }, [calendarView]);
 
   useEffect(() => {
     if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
@@ -3637,25 +4016,47 @@ function App() {
     const showByDefault = trellaData.settings?.showInHomeByDefault !== false;
     const pending = [];
     const completed = [];
-    (trellaData.boards || []).forEach(board => (board.cards || []).forEach(card => {
-      if (card.archived) return;
-      const dateRangeMode = card.showInHome === 'dateRange';
-      const include = dateRangeMode || (card.showInHome === undefined || card.showInHome === null ? showByDefault : !!card.showInHome);
-      const startKey = card.startAt ? card.startAt.slice(0,10) : '';
-      const endKey = card.dueDate || startKey;
-      if (!include || !startKey || startKey > todayKey) return;
-      if (dateRangeMode && (todayKey < startKey || todayKey > endKey)) return;
-      if (!card.completed && card.repeat === 'daily' && !getTrellaRepeatDays(card).includes(simDate.getDay())) return;
-      if (!card.completed && card.repeat === 'monthly') {
-        const last = new Date(simDate.getFullYear(), simDate.getMonth() + 1, 0).getDate();
-        const fallbackExecutionDay = startKey ? Number(startKey.slice(8,10)) : card.dueDate ? Number(card.dueDate.slice(8,10)) : 1;
-        const execDay = Math.min(Math.max(1, Number(card.repeatExecutionDate ?? fallbackExecutionDay)), last);
-        if (simDate.getDate() < execDay) return;
-      }
-      const row = {board,card,column:board.columns.find(c=>c.id===card.columnId)};
-      if (card.completed) completed.push(row);
-      else pending.push(row);
-    }));
+    (trellaData.boards || []).forEach(board => {
+      const activeCards = (board.cards || []).filter(card => !card.archived);
+      const eligible = card => {
+        const homeMode = card.showInHome === undefined || card.showInHome === null ? 'dateRange' : card.showInHome;
+        const dateRangeMode = homeMode === 'dateRange';
+        const inheritHomeMode = homeMode === 'inherit';
+        const include = dateRangeMode ? true : inheritHomeMode ? showByDefault : (homeMode === true || homeMode === 'yes');
+        const startKey = card.startAt ? card.startAt.slice(0,10) : '';
+        // Daily recurrence tidak berakhir pada deadline; tetap muncul di hari pengulangan setelah tanggal mulai.
+        const endKey = card.repeat === 'daily' ? '' : (card.dueDate || startKey);
+        if (!include || !startKey || startKey > todayKey) return false;
+        if (dateRangeMode && (todayKey < startKey || (endKey && todayKey > endKey))) return false;
+        if (!card.completed && card.repeat === 'daily' && !getTrellaRepeatDays(card).includes(simDate.getDay())) return false;
+        if (!card.completed && card.repeat === 'monthly') {
+          const last = new Date(simDate.getFullYear(), simDate.getMonth() + 1, 0).getDate();
+          const fallbackExecutionDay = startKey ? Number(startKey.slice(8,10)) : card.dueDate ? Number(card.dueDate.slice(8,10)) : 1;
+          const execDay = Math.min(Math.max(1, Number(card.repeatExecutionDate ?? fallbackExecutionDay)), last);
+          if (simDate.getDate() < execDay) return false;
+        }
+        return true;
+      };
+      const childrenByParent = new Map();
+      activeCards.forEach(card => {
+        if (!card.parentId) return;
+        if (!childrenByParent.has(card.parentId)) childrenByParent.set(card.parentId, []);
+        childrenByParent.get(card.parentId).push(card);
+      });
+      const buildTaskTree = (card, visited = new Set()) => {
+        if (visited.has(card.id)) return null;
+        const nextVisited = new Set(visited); nextVisited.add(card.id);
+        const children = (childrenByParent.get(card.id) || []).map(child => buildTaskTree(child,nextVisited)).filter(Boolean);
+        return { board, card, column: board.columns.find(col => col.id === card.columnId), children };
+      };
+      activeCards.filter(card => !card.parentId).forEach(root => {
+        if (!eligible(root)) return;
+        const row = buildTaskTree(root);
+        if (!row) return;
+        if (root.completed) completed.push(row);
+        else pending.push(row);
+      });
+    });
     const sortBySifatThenStart = (a,b) =>
       getSifatOrderRank(a.card.sifat) - getSifatOrderRank(b.card.sifat) ||
       (a.card.startAt || '').localeCompare(b.card.startAt || '');
@@ -3789,18 +4190,12 @@ function App() {
   };
 
   const handleToggleTrellaTask = (boardId, cardId, completed) => {
-    setTrellaData(prev => ({ ...prev, boards: prev.boards.map(board => {
-      if (board.id !== boardId) return board;
-      const current = board.cards.find(card => card.id === cardId);
-      if (!current) return board;
-      const nextCard = completed && !current.completed && !current.archived && !current.repeatNextCreated
-        ? createNextTrellaOccurrence(current, board.columns?.[0]?.id || current.columnId, simDate)
-        : null;
-      return { ...board, cards: [
-        ...board.cards.map(card => card.id !== cardId ? card : { ...card, completed, completedAt: completed ? toKey(simDate) : '', repeatNextCreated: nextCard ? true : card.repeatNextCreated, updatedAt: new Date().toISOString() }),
-        ...(nextCard ? [nextCard] : []),
-      ] };
-    }) }));
+    setTrellaData(prev => ({
+      ...prev,
+      boards: prev.boards.map(board => board.id === boardId
+        ? toggleTrellaCardInBoard(board, cardId, completed, prev.settings || {}, simDate || new Date())
+        : board),
+    }));
   };
   const handleOpenTrellaTask = (boardId, cardId) => { setTrellaOpenCard({boardId,cardId}); setTab('trella'); };
 
@@ -3841,7 +4236,7 @@ function App() {
     if (!window.confirm('Hapus SEMUA data aplikasi ini (amal, progres, catatan, rencana kalender, dan Trella) dari perangkat ini? Sebaiknya Export dulu sebagai cadangan.')) return;
     if (!window.confirm('Yakin? Data yang dihapus tidak bisa dikembalikan kecuali kamu punya file hasil Export.')) return;
     try {
-      [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_RENCANA, LS_TRELLA].forEach(k => localStorage.removeItem(k));
+      [LS_AMAL, LS_RECORDS, LS_CHECKS_OLD, LS_RENCANA, LS_TRELLA, LS_CALENDAR_VIEW, LS_CALENDAR_VIEW + '-accordion'].forEach(k => localStorage.removeItem(k));
       setToast({ type: 'ok', msg: 'Semua data berhasil dihapus. Memuat ulang...' });
       setTimeout(() => window.location.reload(), 1500);
     } catch (err) {
@@ -3918,6 +4313,10 @@ function App() {
         advancedSettingsOpen={advancedSettingsOpen}
         onOpenAdvancedSettings={() => setAdvancedSettingsOpen(true)}
         onCloseAdvancedSettings={() => setAdvancedSettingsOpen(false)}
+        calendarView={calendarView}
+        onCalendarViewChange={updateCalendarView}
+        trellaSettings={trellaData.settings || {}}
+        onTrellaSettingsChange={patch => setTrellaData(prev => ({ ...prev, settings: { ...(prev.settings || {}), ...patch } }))}
       />
 
       <div className="mx-auto max-w-md min-h-screen px-4 pt-5 pb-8">
@@ -3957,7 +4356,7 @@ function App() {
             onOpenTrellaTask={handleOpenTrellaTask}
           />
         ) : tab === 'kalender' ? (
-          <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} trellaBoards={trellaData.boards} />
+          <TabKalender amal={amal} records={records} simDate={simDate} onManage={openPopup} trellaBoards={trellaData.boards} calendarView={calendarView} onCalendarViewChange={updateCalendarView} />
         ) : tab === 'trella' ? (
           <Trella data={trellaData} onChange={setTrellaData} settingsOpen={trellaSettingsOpen} onCloseSettings={() => setTrellaSettingsOpen(false)} filter={trellaFilter} simDate={simDate} openCard={trellaOpenCard} onOpenCardHandled={() => setTrellaOpenCard(null)} />
         ) : (
