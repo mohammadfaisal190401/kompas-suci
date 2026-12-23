@@ -1186,8 +1186,7 @@ function TabKalender({ amal, records, simDate, onManage, trellaBoards = [] }) {
   const [fJudul, setFJudul] = useState('');
   const [fCatatan, setFCatatan] = useState('');
   const [fStatus, setFStatus] = useState('rencana');
-  const selectedKey = toKey(selected);
-
+  const selectedKey = toKey(selected
   const loadRencana = () => {
     setLoading(true); setError(null);
     try { setRencana(bacaCatatanLokal()); }
